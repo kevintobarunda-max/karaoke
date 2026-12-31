@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#07050f">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="mobile-web-app-capable" content="yes">
+  <title>VozTV · Pantalla principal</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/host.css">
+</head>
+<body class="host-page" data-effect="original">
+  <div class="bg-scene" aria-hidden="true">
+    <span class="aurora aurora-1"></span>
+    <span class="aurora aurora-2"></span>
+    <span class="aurora aurora-3"></span>
+    <span class="stars"></span>
+    <span class="vignette"></span>
+  </div>
+  <canvas id="stageCanvas" class="stage-canvas" aria-hidden="true"></canvas>
+
+  <div class="app" id="app">
+    <header class="topbar">
+      <div class="brand" aria-label="VozTV">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/></svg>
+        </span>
+        <span class="brand-copy">
+          <span class="brand-word">VOZ<span class="brand-dot">·</span>TV</span>
+          <span class="brand-tag">ESTUDIO DE VOZ EN VIVO</span>
+        </span>
+      </div>
+
+      <div class="top-actions">
+        <div class="live-pill" id="livePill" data-state="waiting" role="status" aria-live="polite">
+          <span class="live-dot"></span>
+          <span id="liveText">Esperando micrófono</span>
+        </div>
+        <button class="icon-btn permic-btn" id="perMicBtn" type="button" aria-pressed="false" aria-label="Efecto por micrófono" title="Cada micrófono elige su efecto: OFF (P)">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h16"/><path d="M4 16h16"/><circle cx="9" cy="8" r="2.5" fill="currentColor" stroke="none"/><circle cx="15" cy="16" r="2.5" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="icon-btn multi-btn" id="multiBtn" type="button" aria-pressed="false" aria-label="Varios micros" title="Varios micros: OFF — un solo micrófono a la vez (K)">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="3" width="5.4" height="9.4" rx="2.7"/><path d="M2.2 10.2a5 5 0 0 0 10 0"/><path d="M7.2 15.2V18"/><path d="M4.7 18h5"/><rect x="14.1" y="6.4" width="5.4" height="9.4" rx="2.7"/><path d="M11.8 13.6a5 5 0 0 0 10 0"/><path d="M16.8 18.6V21"/><path d="M14.3 21h5"/></svg>
+        </button>
+        <button class="icon-btn" id="mixBtn" type="button" aria-pressed="false" aria-label="Mezclador" title="Mezclador de volumen: voz y pista (V)">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M7 4v16"/><path d="M12 4v16"/><path d="M17 4v16"/><circle cx="7" cy="9.5" r="2.1" fill="currentColor" stroke="none"/><circle cx="12" cy="15" r="2.1" fill="currentColor" stroke="none"/><circle cx="17" cy="7.5" r="2.1" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="icon-btn" id="musicBtn" type="button" aria-pressed="false" aria-label="Modo música" title="Modo música: buscar y cantar con YouTube (S)">
+          <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+        </button>
+        <button class="icon-btn" id="muteBtn" type="button" aria-pressed="false" aria-label="Silenciar salida" title="Silenciar salida (M)">
+          <svg class="ico ico-sound" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+          <svg class="ico ico-muted" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19V5Z"/><path d="m16 9 5 6"/><path d="m21 9-5 6"/></svg>
+        </button>
+        <button class="icon-btn" id="fsBtn" type="button" aria-label="Pantalla completa" title="Pantalla completa (F)">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H3v5"/><path d="M16 3h5v5"/><path d="M8 21H3v-5"/><path d="M16 21h5v-5"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="stage">
+      <section class="hero" id="hero" aria-live="polite">
+        <div class="hero-halo" aria-hidden="true"></div>
+        <div class="hero-head">
+          <div class="fx-badge" id="fxBadge" aria-hidden="true"><span id="fxEmoji">🎤</span></div>
+          <div class="hero-kicker">
+            <p class="eyebrow">EFECTO EN PANTALLA</p>
+            <p class="hero-tagline" id="fxTagline">Tu voz natural</p>
+          </div>
+        </div>
+        <h1 class="fx-title" id="fxTitle">Original</h1>
+        <p class="fx-desc" id="fxDesc">Tu voz sale tal cual, sin filtros ni efectos.</p>
+
+        <div class="fx-meters" id="fxMeters" hidden>
+          <div class="meter-main">
+            <div class="meter-head">
+              <span id="intensityLabel">Intensidad</span>
+              <output id="intensityValue">70%</output>
+            </div>
+            <div class="meter-track" aria-hidden="true"><div class="meter-fill" id="intensityFill"></div></div>
+          </div>
+          <div class="fx-params" id="fxParams"></div>
+        </div>
+        <p class="fx-original-note" id="fxOriginalNote">Tu voz entra limpia. Elige un efecto en el celular o pulsa <kbd>2</kbd>–<kbd>0</kbd> o <kbd>D</kbd>.</p>
+        <div class="mic-fx-row" id="micFxRow" hidden aria-label="Efectos por micrófono"></div>
+      </section>
+
+      <aside class="qr-panel card" id="qrPanel" aria-label="Conectar el celular">
+        <div class="qr-head">
+          <p class="eyebrow">CONECTA TU CELULAR</p>
+          <h2>Escanea el código</h2>
+        </div>
+        <div class="qr-box" id="qrBox">
+          <div class="qr-loading" id="qrLoading">Generando QR…</div>
+        </div>
+        <p class="qr-url" id="qrUrl">Cargando dirección…</p>
+        <p class="qr-help">Abre la cámara del celular, apunta al QR y acepta el aviso de seguridad. Ambos equipos deben estar en la misma Wi-Fi.</p>
+        <div class="qr-stats">
+          <div class="stat">
+            <span class="stat-label">Micrófono activo</span>
+            <span class="stat-value" id="statMic">Ninguno</span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Celulares</span>
+            <span class="stat-value" id="statCount">0</span>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="dock-wrap">
+      <div class="dock" id="fxDock" role="group" aria-label="Efectos de voz"></div>
+      <div class="hints" aria-hidden="true">
+        <span><kbd>1</kbd>–<kbd>0</kbd> y <kbd>D</kbd> efectos</span>
+        <span><kbd>←</kbd> <kbd>→</kbd> intensidad</span>
+        <span><kbd>↑</kbd> <kbd>↓</kbd> cambiar efecto</span>
+        <span><kbd>S</kbd> música</span>
+        <span><kbd>K</kbd> varios micros</span>
+        <span><kbd>P</kbd> efecto por micro</span>
+        <span><kbd>V</kbd> mezclador</span>
+        <span><kbd>M</kbd> silenciar</span>
+        <span><kbd>F</kbd> pantalla completa</span>
+      </div>
+    </footer>
+  </div>
+
+  <div class="gate" id="audioGate" role="dialog" aria-modal="true" aria-labelledby="gateTitle">
+    <div class="gate-card">
+      <div class="gate-logo" aria-hidden="true">
+        <span class="gate-ring"></span>
+        <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/></svg>
+      </div>
+      <p class="eyebrow">VOZ·TV</p>
+      <h1 id="gateTitle">Tu celular, el micrófono.<br>Tu pantalla, el escenario.</h1>
+      <p class="gate-sub" id="gateSub">Toca el botón para activar el audio de esta pantalla. Después escanea el QR con tu celular.</p>
+      <button class="gate-btn" id="gateBtn" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M8.5 5.6c0-.9 1-1.4 1.7-.9l9 6.4c.7.5.7 1.5 0 2l-9 6.4c-.7.5-1.7 0-1.7-.9V5.6Z"/></svg>
+        <span id="gateBtnText">Activar audio</span>
+      </button>
+      <p class="gate-error" id="gateError" role="alert" hidden></p>
+      <p class="gate-note">El navegador necesita un toque para poder reproducir sonido.</p>
+    </div>
+  </div>
+
+  <section class="mixer-dock card" id="mixerDock" hidden aria-label="Mezclador de volumen">
+    <div class="mixer-head">
+      <p class="eyebrow">MEZCLADOR</p>
+      <button class="icon-btn" id="mixerCloseBtn" type="button" aria-label="Cerrar mezclador" title="Cerrar">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <label class="mixer-row">
+      <span class="mixer-label" aria-hidden="true">🎤 Voz</span>
+      <input class="mixer-range" id="mixVoice" type="range" min="0" max="100" step="1" value="85" aria-label="Volumen de la voz" />
+      <output class="mixer-val" id="mixVoiceVal" for="mixVoice">85%</output>
+    </label>
+    <label class="mixer-row">
+      <span class="mixer-label" aria-hidden="true">🎵 Pista</span>
+      <input class="mixer-range" id="mixTrack" type="range" min="0" max="100" step="1" value="80" aria-label="Volumen de la pista" />
+      <output class="mixer-val" id="mixTrackVal" for="mixTrack">80%</output>
+    </label>
+    <p class="mixer-note">Voz: afecta a todos los micrófonos. Pista: música de YouTube en esta pantalla.</p>
+  </section>
+
+  <section class="music-dock card" id="musicDock" data-mode="off" hidden aria-label="Música con YouTube">
+    <div class="music-head">
+      <div>
+        <p class="eyebrow">MODO MÚSICA · KARAOKE</p>
+        <h2 id="musicHeadTitle">Busca una canción</h2>
+      </div>
+      <div class="music-head-actions">
+        <button class="icon-btn" id="musicMinBtn" type="button" aria-label="Minimizar reproductor" title="Minimizar">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>
+        </button>
+        <button class="icon-btn" id="musicCloseBtn" type="button" aria-label="Cerrar música" title="Cerrar (Esc)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>
+        </button>
+      </div>
+    </div>
+    <form class="music-search" id="musicForm" autocomplete="off">
+      <input class="music-input" id="musicQuery" type="search" placeholder="Canción o artista…" aria-label="Buscar canción en YouTube" />
+      <button class="music-go" id="musicSearchBtn" type="submit">Buscar</button>
+    </form>
+    <p class="music-status" id="musicStatus" role="status" aria-live="polite"></p>
+    <div class="music-results" id="musicResults"></div>
+    <div class="music-player" id="musicPlayer" hidden>
+      <div class="music-frame-wrap">
+        <div id="ytPlayerHost"></div>
+        <iframe id="ytFrameFallback" title="Reproductor de YouTube" src="about:blank" hidden allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe>
+      </div>
+      <div class="music-fallback" id="musicFallback" hidden>
+        <p id="musicFallbackText"></p>
+        <button class="btn-mini" id="musicOpenYtBtn" type="button" hidden>▶ Abrir en YouTube</button>
+      </div>
+      <div class="music-now">
+        <span class="music-now-title" id="musicNowTitle"></span>
+        <select class="music-q" id="musicQuality" aria-label="Calidad del video" title="Menor calidad = menos cortes del micrófono (el video solo es guía)">
+          <option value="tiny">144p</option>
+          <option value="small">240p</option>
+          <option value="medium" selected>360p ✓</option>
+          <option value="large">480p</option>
+          <option value="hd720">720p</option>
+          <option value="hd1080">1080p</option>
+          <option value="auto">Auto</option>
+        </select>
+        <input class="music-vol" id="musicVol" type="range" min="0" max="100" step="1" value="80" aria-label="Volumen de la música" />
+        <button class="btn-mini" id="musicBigBtn" type="button" title="Ampliar para leer las letras (Esc vuelve)">⛶ Grande</button>
+        <button class="btn-mini" id="musicStopBtn" type="button">⏹ Detener</button>
+      </div>
+    </div>
+  </section>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">VozTV necesita JavaScript activado para reproducir el audio y mostrar los efectos.</div>
+  </noscript>
+
+  <script src="/js/effects.js"></script>
+  <script src="/js/host-audio.js"></script>
+  <script src="/js/host.js"></script>
+</body>
+</html>

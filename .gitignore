@@ -1,0 +1,11 @@
+# Dependencias (se restauran con: npm install)
+node_modules/
+
+# Certificados HTTPS locales (se auto-generan al arrancar el servidor;
+# incluem la clave privada — nunca deben subirse a un repositorio)
+certs/
+
+# Logs y temporales
+*.log
+npm-debug.log*
+.DS_Store

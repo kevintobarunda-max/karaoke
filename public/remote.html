@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0716">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="format-detection" content="telephone=no">
+  <title>VozTV · Micrófono remoto</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/remote.css">
+</head>
+<body class="remote-page" data-effect="original">
+  <div class="bg-scene" aria-hidden="true">
+    <span class="bg-orb bg-orb-1"></span>
+    <span class="bg-orb bg-orb-2"></span>
+    <span class="bg-orb bg-orb-3"></span>
+    <span class="bg-grain"></span>
+  </div>
+
+  <main class="rm-app" id="app">
+    <header class="rm-top">
+      <div class="rm-brand" aria-label="VozTV">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/><path d="M8.5 21h7"/></svg>
+        </span>
+        <span class="brand-word">VOZ<span class="brand-dot">·</span>TV</span>
+        <span class="brand-sub">MICRÓFONO</span>
+      </div>
+      <div class="conn-chip" id="connChip" data-state="connecting" role="status" aria-live="polite">
+        <span class="conn-dot"></span>
+        <span id="connText">Conectando…</span>
+      </div>
+    </header>
+
+    <section class="rm-hero" aria-labelledby="effectTitle">
+      <div class="rm-hero-text">
+        <p class="eyebrow">EFECTO ACTIVO EN PANTALLA</p>
+        <h1 id="effectTitle">Original</h1>
+        <p class="rm-tagline" id="effectTagline">Tu voz natural</p>
+        <p class="rm-mode-chip" id="modeChip" hidden aria-hidden="true"></p>
+      </div>
+      <button class="mic-orb" id="micToggle" type="button" data-state="idle" aria-label="Activar micrófono" aria-pressed="false">
+        <span class="orb-ring orb-ring-1" aria-hidden="true"></span>
+        <span class="orb-ring orb-ring-2" aria-hidden="true"></span>
+        <span class="orb-core" aria-hidden="true">
+          <svg class="orb-ico ico-mic" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18.5V22"/><path d="M8.5 22h7"/></svg>
+          <svg class="orb-ico ico-off" viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5.5A3 3 0 0 1 15 6v5"/><path d="M15 14.2a3 3 0 0 1-6-2.2V11"/><path d="M5 11a7 7 0 0 0 10.8 5.9"/><path d="M19 11a7 7 0 0 1-.7 3"/><path d="M12 18.5V22"/><path d="M8.5 22h7"/><path d="M3.5 3.5l17 17"/></svg>
+          <svg class="orb-ico ico-play" viewBox="0 0 24 24" width="30" height="30" fill="currentColor" stroke="none"><path d="M8.5 5.6c0-.9 1-1.4 1.7-.9l9 6.4c.7.5.7 1.5 0 2l-9 6.4c-.7.5-1.7 0-1.7-.9V5.6Z"/></svg>
+        </span>
+      </button>
+      <div class="rm-live-row">
+        <div class="live-badge" id="liveBadge" data-state="idle">
+          <span class="live-dot"></span>
+          <span id="liveText">MICRÓFONO APAGADO</span>
+        </div>
+        <canvas id="remoteWave" class="rm-wave" aria-hidden="true"></canvas>
+        <span class="level-readout" id="levelReadout" aria-hidden="true">−∞ dB</span>
+      </div>
+    </section>
+
+    <section class="rm-card start-card" id="startCard">
+      <span class="start-glow" aria-hidden="true"></span>
+      <div class="start-icon" aria-hidden="true">📱</div>
+      <h2>Tu celular es el micrófono</h2>
+      <p>Lo que hablas o cantas saldrá por la pantalla grande con efectos en tiempo real. Pulsa el botón y acepta el permiso de micrófono.</p>
+      <button class="btn-primary btn-xl" id="enableBtn" type="button">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18.5V22"/><path d="M8.5 22h7"/></svg>
+        <span id="enableBtnText">Activar micrófono</span>
+      </button>
+      <p class="start-status" id="startStatus">Buscando la pantalla…</p>
+      <p class="error-text" id="micError" role="alert" hidden></p>
+      <p class="hint">Mantén esta pantalla encendida mientras cantas. El audio viaja solo por tu Wi-Fi local.</p>
+    </section>
+
+    <section class="rm-controls" id="controls" hidden>
+      <div class="section-head">
+        <h2>Efectos de voz</h2>
+        <span class="section-meta">Toca uno para aplicarlo al instante</span>
+      </div>
+      <div class="fx-grid" id="fxGrid" role="radiogroup" aria-label="Efectos de voz"></div>
+
+      <section class="rm-card fx-params" id="fxParams" aria-live="polite">
+        <div class="params-head">
+          <span class="params-icon" id="paramsIcon" aria-hidden="true">🎤</span>
+          <div class="params-titles">
+            <p class="eyebrow">AJUSTES DEL EFECTO</p>
+            <h3 id="paramsTitle">Original</h3>
+          </div>
+          <span class="params-chip" id="paramsChip">Sin efecto</span>
+        </div>
+
+        <div class="params-body no-params" id="noParams">
+          <p>Sin procesar: tu voz se escucha tal cual. Elige una tarjeta de arriba para transformarla.</p>
+        </div>
+
+        <div class="params-body" id="paramList" hidden>
+          <label class="slider-row" id="intensityRow">
+            <div class="slider-top">
+              <span id="intensityLabel">Intensidad</span>
+              <output id="intensityValue" for="intensity" data-output="intensity">70%</output>
+            </div>
+            <input class="range" type="range" id="intensity" min="0" max="100" step="1" value="70" data-param="intensity" data-kind="num">
+            <div class="range-ends"><span>Suave</span><span>Al máximo</span></div>
+          </label>
+          <div id="extraControls" class="extra-controls"></div>
+        </div>
+      </section>
+
+      <details class="rm-card more-settings" id="moreSettings">
+        <summary>
+          <span class="summary-title"><span aria-hidden="true">🎚️</span> Ajustes generales</span>
+          <span class="chev" aria-hidden="true">⌄</span>
+        </summary>
+        <div class="more-body">
+          <label class="slider-row">
+            <div class="slider-top"><span>Ganancia del micrófono</span><output for="inputGain" data-output="inputGain">100%</output></div>
+            <input class="range" type="range" id="inputGain" min="0" max="200" step="5" value="100" data-param="inputGain" data-kind="num">
+            <div class="range-ends"><span>Bajo</span><span>Muy alto</span></div>
+          </label>
+          <label class="slider-row">
+            <div class="slider-top"><span>Volumen en la pantalla</span><output for="outputVolume" data-output="outputVolume">85%</output></div>
+            <input class="range" type="range" id="outputVolume" min="0" max="100" step="1" value="85" data-param="outputVolume" data-kind="num">
+            <div class="range-ends"><span>Silencio</span><span>Máximo</span></div>
+          </label>
+          <label class="slider-row">
+            <div class="slider-top"><span>Volumen de la música (pista)</span><output for="musicVolume" data-output="musicVolume">80%</output></div>
+            <input class="range" type="range" id="musicVolume" min="0" max="100" step="1" value="80" data-param="musicVolume" data-kind="num">
+            <div class="range-ends"><span>Silencio</span><span>Máximo</span></div>
+          </label>
+          <button class="btn-ghost btn-small" id="resetBtn" type="button">Restablecer todos los ajustes</button>
+        </div>
+      </details>
+    </section>
+
+    <footer class="rm-foot">
+      <span class="foot-dot" aria-hidden="true"></span>
+      El sonido sale por la pantalla grande · <span id="footMode">Wi-Fi local</span>
+    </footer>
+  </main>
+
+  <div class="rm-overlay" id="takeoverOverlay" hidden>
+    <div class="takeover-card" role="dialog" aria-modal="true" aria-labelledby="takeoverTitle">
+      <div class="takeover-icon" aria-hidden="true">🎙️</div>
+      <h2 id="takeoverTitle">Otro dispositivo tomó el micrófono</h2>
+      <p>La pantalla grande está usando el micrófono de otro celular. Puedes recuperarlo cuando quieras.</p>
+      <button class="btn-primary" id="reclaimBtn" type="button">Usar este micrófono</button>
+      <button class="btn-ghost" id="dismissOverlayBtn" type="button">Seguir escuchando</button>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div class="noscript">VozTV necesita JavaScript activado para usar el micrófono y los efectos de voz.</div>
+  </noscript>
+
+  <script src="/js/effects.js"></script>
+  <script src="/js/remote.js"></script>
+</body>
+</html>
