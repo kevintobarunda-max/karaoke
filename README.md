@@ -20,7 +20,7 @@ Todo funciona en tu **red Wi-Fi local**. No hace falta internet ni crear cuentas
 - **Celular**: captura el micrófono en bloques PCM mono a 24 kHz de 128 muestras (~5,3 ms) y los envía por WebSocket. También muestra los controles de efectos.
 - **Servidor (`server.js`)**: sirve la web por HTTPS (necesario para que el navegador permita usar el micrófono), genera el QR, retransmite el audio al ordenador y sincroniza el estado de los efectos entre todos los dispositivos.
 - **Pantalla**: recibe el audio y lo procesa con Web Audio (AudioWorklet para afinación y tono, convolver para reverb, delays, filtros y saturadores para el resto). Cualquier cambio hecho en el celular se ve al instante en la pantalla, y viceversa.
-- **Latencia baja**: el celular envía bloques cada ~5,3 ms y la pantalla usa un colchón adaptativo que en una red estable mantiene ~20–30 ms de audio en espera (unos ~35–45 ms de retardo añadido por la app, frente a los ~150 ms de una configuración con colchón fijo grande). Si detecta retrasos, amplía el colchón automáticamente (hasta ~70 ms) y lo reduce de nuevo al estabilizarse; también compensa pequeñas diferencias de reloj entre dispositivos.
+- **Latencia baja**: el celular envía bloques cada ~5,3 ms y, si está en la misma red que la pantalla, el audio viaja **directo entre ambos por WebRTC (DataChannel)** sin dar la vuelta por Internet. La pantalla usa un colchón adaptativo que en una red estable mantiene ~10–20 ms de audio en espera (si detecta retrasos lo amplía hasta ~70 ms y vuelve a bajarlo solo al estabilizarse); los efectos de tono y autotune añaden solo ~25–32 ms. También compensa pequeñas diferencias de reloj entre dispositivos sin cortes.
 - **Modo música**: en la pantalla puedes buscar canciones de YouTube y reproducirlas como pista de karaoke mientras cantas con el micrófono (este modo necesita internet; el resto funciona solo con la red local).
 
 ---
@@ -231,8 +231,9 @@ npm run cf:dev         # prueba local con el runtime de Cloudflare en http://loc
 
 **Importante sobre latencia y cuotas:**
 
-- En modo nube el audio viaja *celular → Cloudflare → pantalla*, así que hay algo más de latencia que usando el servidor local en la misma Wi-Fi. El motor adaptativo lo compensa, pero si buscas el mínimo retardo, usa el servidor local.
-- El plan gratuito de Workers incluye 100.000 solicitudes diarias al Durable Object; el audio entrante se cuenta a razón de 20 mensajes por solicitud (≈34.000 solicitudes por hora y micrófono). Para sesiones cortas alcanza; para fiestas largas conviene el plan pago (desde 5 USD/mes) o el servidor local.
+- **Audio directo en la misma red:** si el celular y la pantalla están en la misma Wi-Fi u hotspot, la app negocia un canal WebRTC directo (el SDP de la conexión viaja por Cloudflare, el audio no) y el retardo es el mismo que con el servidor local. Si la red bloquea la conexión directa (redes de invitados con aislamiento de clientes, cortafuegos…), el audio sigue automáticamente por el WebSocket del Durable Object.
+- Cuando el audio va por el WebSocket (redes distintas o sin conexión directa), viaja *celular → Cloudflare → pantalla* y hay más latencia; si ambos están en tu misma Wi-Fi, lo recomendable es usar el servidor local o comprobar que la conexión directa se estableció.
+- El plan gratuito de Workers incluye 100.000 solicitudes diarias al Durable Object; el audio entrante se cuenta a razón de 20 mensajes por solicitud (≈34.000 solicitudes por hora y micrófono). Con el audio directo por WebRTC casi no se consume cuota (solo la señalización). Para sesiones cortas alcanza; para fiestas largas conviene el plan pago (desde 5 USD/mes) o el servidor local.
 - El reproductor de YouTube y la búsqueda (`/api/yt-search`) se ejecutan desde la nube; si YouTube cambiaría su página, la búsqueda devolvería error y se puede seguir pegando el enlace o usando el servidor local.
 
 ---
@@ -263,7 +264,7 @@ En la pantalla grande pulsa el botón de **nota musical** (o la tecla `S`) para 
 6. El **deslizador de volumen** del panel controla solo la música.
 7. **Selector de calidad (144p–1080p, por defecto 360p):** con internet por hotspot del celular, menos calidad de video = menos Wi-Fi consumido = **menos cortes en el micrófono**. Si tu voz se entrecorta con la música, baja a 240p/144p.
 
-Mientras hay música sonando, la app activa sola un **modo suave**: el colchón de audio se amplía ~25 ms para absorber la contienda entre el video y el micrófono (sigues teniendo ~45–60 ms de retardo, casi imperceptible al cantar). Al detener la música vuelve a la latencia mínima (~20 ms).
+Mientras hay música sonando, la app activa sola un **modo suave**: el colchón de audio se amplía ~8 ms para absorber la contienda entre el video y el micrófono (sigues teniendo ~18–25 ms de colchón, casi imperceptible al cantar). Al detener la música vuelve a la latencia mínima (~10–15 ms).
 
 Notas:
 
@@ -324,8 +325,10 @@ Sí. En Android, abre `https://<tu-servidor>/m` en **Chrome** (o Edge/Firefox/Sa
 - Acerca el celular a la Mac o al router y evita redes saturadas.
 - Mantén la pantalla del celular encendida y el navegador en primer plano; algunos celulares suspenden el micrófono en segundo plano. (Mientras cantas, la app pide mantener la pantalla despierta automáticamente, pero si bloqueas el celular o cambias de app el audio puede pausarse hasta que vuelvas.)
 - Cierra descargas o videollamadas que consuman la Wi-Fi.
-- El celular ya no descarta bloques cuando la red se congestiona: los encola (hasta ~1 s) y los envía en cuanto se despeja; la pantalla además aplica un micro-fundido al recolocar después de un corte, para que no suenen clicazos.
-- El sistema usa baja latencia: bloques de captura de ~5,3 ms y un colchón adaptativo que en una Wi-Fi estable mantiene ~20–30 ms de audio en espera. Si detecta retrasos, amplía el colchón (hasta ~90 ms) y **absorbe las ráfagas sin saltos**; cuando la red se estabiliza, vuelve solo a la latencia mínima. Si la red se corta mucho, sonarán microcortes.
+- El celular usa una cola de envío muy corta (~40 ms) para no acumular retardo; si la red se congestiona, descarta los bloques más viejos en vez de arrastrar audio atrasado. La pantalla además aplica un micro-fundido al recolocar después de un corte, para que no suenen clicazos.
+- El sistema usa baja latencia: bloques de captura de ~5,3 ms y un colchón adaptativo que en una Wi-Fi estable mantiene ~10–20 ms de audio en espera. Si detecta retrasos, amplía el colchón (hasta ~70 ms) y **absorbe las ráfagas sin saltos**; cuando la red se estabiliza, vuelve solo a la latencia mínima. Si la red se corta mucho, sonarán microcortes.
+- Si usas la URL de Cloudflare con el celular y la pantalla en la **misma red**, el audio va directo por WebRTC y no depende de la velocidad de Internet. Si están en redes distintas, el audio pasa por Cloudflare (más latencia); en ese caso usa el servidor local si puedes.
+- Los efectos de tono, autotune, trap, ardilla, monstruo y octavas usan un procesado por fases optimizado (ventanas de ~10,7 ms) con ~25–32 ms de retardo adicional (antes ~64–192 ms); que la voz suene «inmediata» depende sobre todo del colchón (10–20 ms) y del altavoz (el sistema añade ~35–40 ms de salida).
 - Si usas el **modo música** a la vez, el video de YouTube consume Wi-Fi y CPU: baja su calidad (engranaje del reproductor → 360p/480p), cierra otras pestañas y, si puedes, conecta la Mac a un router normal en vez del hotspot del celular (así el video y el micrófono no pelean por la misma radio).
 
 ### «El puerto ya está ocupado»
@@ -392,8 +395,8 @@ voz-tv/
     ├── js/
     │   ├── effects.js         Metadatos compartidos de efectos
     │   ├── host-audio.js      Motor de audio y cadena de efectos (Web Audio)
-    │   ├── host.js            Lógica de la pantalla (WebSocket, QR, visualizador, modo TV)
-    │   └── remote.js          Lógica del celular (micrófono, controles, visualizador)
+    │   ├── host.js            Lógica de la pantalla (WebSocket, audio directo WebRTC, QR, visualizador, modo TV)
+    │   └── remote.js          Lógica del celular (micrófono, audio directo WebRTC, controles, visualizador)
     └── worklets/
         ├── capture.js         Captura del micrófono → PCM 24 kHz
         └── voz-fx.js          AudioWorklets de autotune y cambio de tono
@@ -415,7 +418,7 @@ Ejecuta 14 pruebas offline (captura, bloques de baja latencia, cambio de tono, a
 
 ## Privacidad
 
-- El audio del micrófono viaja **solo** entre tu celular, tu Mac y la pantalla, dentro de tu red local.
+- El audio del micrófono viaja **solo** entre tu celular y la pantalla. Con el servidor local nunca sale de tu red. Con la URL de Cloudflare, si ambos están en la misma red se envía directo por WebRTC (cifrado DTLS) y solo la señalización pasa por Cloudflare; si la conexión directa no es posible, el Durable Object lo retransmite mientras dura la sesión.
 - El servidor no graba ni almacena audio: únicamente lo retransmite a la pantalla conectada mientras el micrófono está activo.
 - No hay telemetría, ni CDN, ni fuentes externas: todo el contenido (HTML, CSS, JS y efectos) se sirve desde tu Mac.
 - El certificado HTTPS es local y autofirmado; no se comparte con terceros.

@@ -6,10 +6,11 @@
  *   · voz-pitch     → cambia el tono en semitonos (ardilla / monstruo).
  *   · voz-autotune  → detecta la nota (YIN) y la corrige a una escala.
  *
- * Ambos usan un pitch shifter de vocoder de fases (STFT 1024, salto 256)
+ * Ambos usan un pitch shifter de vocoder de fases (STFT 512, salto 128)
  * con estiramiento temporal y remuestreo combinados, para conservar la
  * duración y lograr un tono estable (sin el "warble" del pitch shifter
- * granular básico).
+ * granular básico). El retardo de síntesis es el mínimo necesario para el
+ * tono pedido (~25–30 ms), pensado para monitoreo en vivo sin desfase.
  */
 const VFX_TAU = Math.PI * 2;
 
@@ -18,9 +19,11 @@ class VozPVBase extends AudioWorkletProcessor {
     super();
 
     // --- Parámetros del vocoder de fases ---
-    this.N = 1024;
-    this.HALF = 512;
-    this.HA = 256;                  // salto de análisis (75 % de solape)
+    // Ventanas de 512 muestras (~21 ms a 24 kHz) con solape del 75 %: la mitad
+    // que antes, para recortar el retardo casi a la mitad sin perder calidad.
+    this.N = 512;
+    this.HALF = 256;
+    this.HA = 128;                  // salto de análisis (75 % de solape)
     this.TWO_PI_OVER_N = VFX_TAU / this.N;
 
     // Tablas de FFT
@@ -59,15 +62,23 @@ class VozPVBase extends AudioWorkletProcessor {
     this.sBuf = new Float32Array(this.S_SIZE);
     this.sNorm = new Float32Array(this.S_SIZE);
 
-    // Retardo inicial de síntesis: garantiza que cada cuadro esté escrito
-    // antes de que el lector lo necesite, para cualquier ratio <= 2.
-    this.D = 2 * this.N + 256;      // 2304 muestras
+    // Retardo inicial de síntesis: la síntesis debe escribir cada cuadro antes
+    // de que el lector lo necesite. Para un ratio r (velocidad del lector)
+    // basta D >= r·N; añadimos un salto de margen. delayFor() lo recalcula
+    // según el tono: cuanto menor el ratio (más grave), menor es el retardo
+    // inicial, de modo que el retardo percibido D/r queda en ~N+HÁ/r.
+    this.D = this.delayFor(1);
 
     this.enabled = false;
     this.targetRatio = 1;
     this.ratio = 1;
     this.ratioSmooth = 1 - Math.exp(-1 / (0.03 * sampleRate));
     this.frames = 0;
+  }
+
+  /** Retardo de síntesis mínimo (muestras) para un ratio de lectura dado. */
+  delayFor(ratio) {
+    return Math.ceil(Math.max(0.1, ratio) * this.N) + this.HA;
   }
 
   resetEngine() {
@@ -315,12 +326,14 @@ class VozPitchShifter extends VozPVBase {
       case 'semitone': {
         const st = Math.max(-12, Math.min(12, Number(msg.value) || 0));
         this.targetRatio = Math.pow(2, st / 12);
+        if (this.enabled) this.fitDelayToRatio();
         break;
       }
       case 'enabled': {
         const on = Boolean(msg.value);
         if (on && !this.enabled) {
           this.ratio = this.targetRatio;
+          this.D = this.delayFor(this.ratio);
           this.setEnabled(true);
         } else if (!on) {
           this.setEnabled(false);
@@ -340,6 +353,25 @@ class VozPitchShifter extends VozPVBase {
         break;
       default:
         break;
+    }
+  }
+
+  /**
+   * Ajusta el retardo cuando cambia el tono con el efecto ya activo:
+   *  · Si el nuevo ratio necesita más retardo, adelantamos la síntesis
+   *    (pequeño hueco de silencio, sin clic ni reiniciar el lector).
+   *  · Si necesita bastante menos, reiniciamos el motor con el nuevo D para
+   *    no arrastrar latencia de más; si la diferencia es pequeña, se conserva.
+   */
+  fitDelayToRatio() {
+    const need = this.delayFor(this.targetRatio);
+    if (need > this.D) {
+      this.synthPos += need - this.D;
+      this.D = need;
+    } else if (need < this.D - 2 * this.HA) {
+      this.D = need;
+      this.ratio = this.targetRatio;
+      this.resetEngine();
     }
   }
 
@@ -376,6 +408,12 @@ class VozAutotune extends VozPVBase {
     this.key = 0;
     this.scaleName = 'major';
     this.allowed = new Uint8Array(12);
+    // La corrección de afinación siempre está a menos de un semitono de la
+    // nota cantada (la escala mayor/menor tiene huecos de 1–2 semitonos), así
+    // que el ratio nunca sale de ~[0.94, 1.06]. Con 1.07 de margen, el
+    // retardo de síntesis se queda en ~28 ms en vez de 96 ms.
+    this.maxRatio = 1.07;
+    this.D = this.delayFor(this.maxRatio);
 
     // Analizador YIN sobre señal diezmada (~12 kHz)
     this.decFactor = Math.max(1, Math.round(sampleRate / 12000));
@@ -571,8 +609,8 @@ class VozAutotune extends VozPVBase {
     const midi = 69 + 12 * Math.log2(f0 / 440);
     const targetMidi = this.quantize(midi);
     let ratio = Math.pow(2, ((targetMidi - midi) * this.strength) / 12);
-    if (ratio > 2) ratio = 2;
-    else if (ratio < 0.5) ratio = 0.5;
+    if (ratio > this.maxRatio) ratio = this.maxRatio;
+    else if (ratio < 1 / this.maxRatio) ratio = 1 / this.maxRatio;
 
     this.targetRatio = ratio;
     this.lastVoicedRatio = ratio;

@@ -15,11 +15,14 @@
   // Columnas que avanzamos por cada 1024 muestras recibidas: mantiene la misma
   // velocidad de scroll aunque cambie el tamaño de bloque (CHUNK).
   const WAVE_PUSH = 6;
-  // Cola de envío: si el Wi-Fi se congestiona (bufferedAmount alto en el WS),
-  // los bloques se encolan (hasta ~1 s) en vez de descartarse, y se vacían
-  // cuando la red se despeja. Menos cortes en redes inestables.
-  const SENDQ_MAX = 192;
-  const WS_BACKPRESSURE = 64 * 1024;
+  // Cola de envío acotada para no acumular retardo: si el Wi-Fi se congestiona
+  // (bufferedAmount alto en el WS), solo se retienen unos pocos bloques y, al
+  // superar el tope, se descarta el audio más viejo. Antes se retenía hasta
+  // ~1,7 s (64 KB + 192 bloques), lo que se oía como un desfase enorme cuando
+  // la red iba justa; para monitoreo en vivo es mejor saltar un bloque que
+  // arrastrar audio atrasado.
+  const SENDQ_MAX = 8;
+  const WS_BACKPRESSURE = 3072;
   // En la nube (Cloudflare) el servidor pide agrupar varios bloques en un solo
   // mensaje WebSocket (menos mensajes = menos cuota del Durable Object y menos
   // sobrecarga). En local llega batchBlocks=1 y se envía cada bloque al instante.
@@ -110,6 +113,24 @@
   const audio = {
     ctx: null, stream: null, source: null, node: null, sink: null, track: null,
     usingWorklet: false, starting: false,
+  };
+
+  // --- Audio directo por WebRTC (DataChannel) ---
+  // Si el celular y la pantalla están en la misma red, el PCM va directo por
+  // aquí (~1 ms) en vez de dar la vuelta por Internet (~100–400 ms en la
+  // nube). El WebSocket queda como respaldo y para la señalización/control.
+  const rtc = {
+    allowed: false,      // el servidor anunció soporte en el welcome
+    pc: null,
+    dc: null,
+    state: 'off',        // off | connecting | connected
+    active: false,       // el audio va por DataChannel (si no, por WebSocket)
+    seq: 0,
+    attempt: 0,
+    sent: 0,             // diagnóstico: bloques PCM enviados por DataChannel
+    retryTimer: null,
+    answerTimer: null,
+    disconnectTimer: null,
   };
 
   // Visualización
@@ -240,6 +261,7 @@
       wsConnected = false;
       activeRemoteId = null;
       pendingPcm = [];
+      stopRtc(false);
       claimPendingUntil = 0;
       clearTimeout(claimTimer);
       scheduleReconnect();
@@ -282,6 +304,7 @@
         myId = msg.id;
         sendBatch = Math.max(1, Math.min(8, Math.round(Number(msg.batchBlocks) || 1)));
         pendingPcm = [];
+        rtc.allowed = msg.rtc === true && !!rtcCtor();
         state = normalizeState(msg.state);
         hostOnline = Boolean(msg.hostOnline);
         remoteCount = Number(msg.remoteCount) || 0;
@@ -297,15 +320,29 @@
           sendClaim();
           updateUi();
         }
+        // Tras conectar (o reconectar) el WebSocket, preparar el audio directo.
+        if (!hostOnline) {
+          stopRtc(false);
+        } else if (micEnabled) {
+          rtc.attempt = 0;
+          ensureRtc();
+        }
         break;
       }
       case 'presence': {
         const prevActive = activeRemoteId;
+        const wasHostOnline = hostOnline;
         hostOnline = Boolean(msg.hostOnline);
         remoteCount = Number(msg.remoteCount) || 0;
         activeRemoteId = msg.activeRemoteId;
         activeName = msg.activeName || null;
         applyMicsInfo(msg.mics);
+        if (!hostOnline) {
+          if (wasHostOnline || rtc.pc) stopRtc(false);
+        } else if (micEnabled && (!wasHostOnline || (!rtc.pc && !rtc.retryTimer))) {
+          if (!wasHostOnline) rtc.attempt = 0;
+          ensureRtc();
+        }
         renderState();
 
         if (state.multiMic) {
@@ -356,6 +393,17 @@
           clearTimeout(claimTimer);
         }
         renderState();
+        break;
+      }
+      case 'rtc': {
+        const d = msg.data;
+        if (!d || d.kind !== 'answer' || typeof d.sdp !== 'string') break;
+        if (Number(d.seq) !== rtc.seq) break; // respuesta de una conexión anterior
+        const pc = rtc.pc;
+        if (!pc || rtc.state === 'connected') break;
+        pc.setRemoteDescription({ type: 'answer', sdp: d.sdp }).catch(() => {
+          if (rtc.pc === pc) rtcDown();
+        });
         break;
       }
       case 'pong':
@@ -508,6 +556,10 @@
 
     enabling = true;
     setMicError('');
+    // Aprovechar el tiempo del permiso de micrófono para negociar el canal
+    // directo: cuando el usuario concede el permiso, el audio ya va por LAN.
+    rtc.attempt = 0;
+    ensureRtc();
     let ctx = null;
     let stream = null;
     try {
@@ -535,10 +587,13 @@
       hideOverlay();
       enabling = false;
       sendClaim();
+      rtc.attempt = 0;
+      ensureRtc();
       renderState();
       updateUi();
     } catch (err) {
       enabling = false;
+      stopRtc(true);
       if (audio.ctx) cleanupAudio();
       else if (ctx) { try { ctx.close(); } catch (_) { /* ignorar */ } }
       if (stream) { try { stream.getTracks().forEach((t) => t.stop()); } catch (_) { /* ignorar */ } }
@@ -664,6 +719,7 @@
   }
 
   function cleanupAudio() {
+    stopRtc(true);
     const a = audio;
     audio.ctx = null; audio.stream = null; audio.source = null; audio.node = null;
     audio.sink = null; audio.track = null; audio.usingWorklet = false;
@@ -676,6 +732,7 @@
     waveData.fill(0);
     waveAcc = 0;
     sendQ.length = 0;
+    pendingPcm = [];
     lastLevel = 0;
   }
 
@@ -716,6 +773,7 @@
     if (!micEnabled) return;
     if (!wsOpen()) { toast('Sin conexión con la pantalla. Reintentando…'); return; }
     sendQ.length = 0;
+    pendingPcm = [];
     if (state.multiMic) {
       // Silencio individual: solo este celular sale de la mezcla.
       micMuted = true;
@@ -755,8 +813,199 @@
   }
 
   // -------------------------------------------------------------------------
+  // Audio directo por WebRTC (DataChannel): conexión y respaldo
+  // -------------------------------------------------------------------------
+  function rtcCtor() {
+    return window.RTCPeerConnection || window.webkitRTCPeerConnection || null;
+  }
+
+  function waitRtcIce(pc, ms) {
+    if (pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        try { pc.removeEventListener('icegatheringstatechange', onChange); } catch (_) { /* ignorar */ }
+        clearTimeout(timer);
+        resolve();
+      };
+      const onChange = () => { if (pc.iceGatheringState === 'complete') finish(); };
+      const timer = setTimeout(finish, ms);
+      try { pc.addEventListener('icegatheringstatechange', onChange); } catch (_) { finish(); }
+    });
+  }
+
+  function stopRtc(notifyHost) {
+    clearTimeout(rtc.retryTimer); rtc.retryTimer = null;
+    clearTimeout(rtc.answerTimer); rtc.answerTimer = null;
+    clearTimeout(rtc.disconnectTimer); rtc.disconnectTimer = null;
+    const wasActive = rtc.active;
+    rtc.active = false;
+    rtc.state = 'off';
+    const dc = rtc.dc; rtc.dc = null;
+    const pc = rtc.pc; rtc.pc = null;
+    try {
+      if (dc) {
+        dc.onopen = dc.onclose = dc.onerror = dc.onmessage = null;
+        dc.close();
+      }
+    } catch (_) { /* ignorar */ }
+    try {
+      if (pc) {
+        pc.onconnectionstatechange = pc.oniceconnectionstatechange = pc.ondatachannel = null;
+        pc.close();
+      }
+    } catch (_) { /* ignorar */ }
+    pendingPcm = [];
+    if (notifyHost && wasActive && wsOpen()) {
+      // La pantalla debe volver al audio por WebSocket y reiniciar su colchón.
+      try { sendJson({ type: 'rtc-mode', on: false }); } catch (_) { /* ignorar */ }
+    }
+  }
+
+  function scheduleRtcRetry() {
+    clearTimeout(rtc.retryTimer);
+    rtc.retryTimer = null;
+    if ((!micEnabled && !enabling) || !hostOnline || !wsOpen() || !rtc.allowed) return;
+    const delay = Math.min(15000, Math.round(1200 * Math.pow(1.7, Math.min(6, rtc.attempt))));
+    rtc.attempt += 1;
+    rtc.retryTimer = setTimeout(() => {
+      rtc.retryTimer = null;
+      ensureRtc();
+    }, delay);
+  }
+
+  function rtcDown() {
+    if (!rtc.pc && !rtc.active) return;
+    stopRtc(true);
+    scheduleRtcRetry();
+  }
+
+  function ensureRtc() {
+    if ((!micEnabled && !enabling) || !hostOnline || !wsOpen() || !rtc.allowed) return;
+    const Ctor = rtcCtor();
+    if (!Ctor) return;
+    if (rtc.pc) return; // ya conectando o conectado
+    clearTimeout(rtc.retryTimer);
+    rtc.retryTimer = null;
+    let pc = null;
+    let dc = null;
+    try {
+      pc = new Ctor({ iceServers: [] });
+      dc = pc.createDataChannel('voz', { ordered: false, maxRetransmits: 0 });
+      dc.binaryType = 'arraybuffer';
+    } catch (_) {
+      try { if (pc) pc.close(); } catch (__) { /* ignorar */ }
+      rtc.attempt += 1;
+      scheduleRtcRetry();
+      return;
+    }
+    const seq = ++rtc.seq;
+    rtc.pc = pc;
+    rtc.dc = dc;
+    rtc.state = 'connecting';
+
+    dc.onopen = () => {
+      if (rtc.pc !== pc || rtc.dc !== dc) return;
+      if (!wsOpen() || (!micEnabled && !enabling)) { rtcDown(); return; }
+      rtc.state = 'connected';
+      rtc.active = true;
+      rtc.attempt = 0;
+      clearTimeout(rtc.answerTimer);
+      rtc.answerTimer = null;
+      pendingPcm = [];
+      // Avisar a la pantalla: a partir de ahora el PCM va por este canal y
+      // los paquetes que lleguen antes de este aviso se ignoran.
+      sendJson({ type: 'rtc-mode', on: true });
+    };
+    dc.onclose = () => {
+      if (rtc.pc !== pc || rtc.dc !== dc) return;
+      rtcDown();
+    };
+    dc.onerror = () => {
+      if (rtc.pc !== pc || rtc.dc !== dc) return;
+      rtcDown();
+    };
+    pc.onconnectionstatechange = () => {
+      if (rtc.pc !== pc) return;
+      const s = pc.connectionState;
+      if (s === 'failed' || s === 'closed') {
+        rtcDown();
+      } else if (s === 'disconnected') {
+        clearTimeout(rtc.disconnectTimer);
+        rtc.disconnectTimer = setTimeout(() => {
+          if (rtc.pc === pc && pc.connectionState === 'disconnected') rtcDown();
+        }, 2000);
+      } else if (s === 'connected') {
+        clearTimeout(rtc.disconnectTimer);
+      }
+    };
+    pc.oniceconnectionstatechange = () => {
+      if (rtc.pc !== pc) return;
+      const s = pc.iceConnectionState;
+      if (s === 'failed' || s === 'closed') rtcDown();
+    };
+
+    (async () => {
+      try {
+        const offer = await pc.createOffer();
+        if (rtc.pc !== pc) return;
+        await pc.setLocalDescription(offer);
+        await waitRtcIce(pc, 900);
+        if (rtc.pc !== pc || !wsOpen() || !hostOnline) return;
+        const sdp = pc.localDescription && pc.localDescription.sdp;
+        if (!sdp) return;
+        if (!sendJson({ type: 'rtc', data: { kind: 'offer', sdp, seq } })) return;
+        clearTimeout(rtc.answerTimer);
+        rtc.answerTimer = setTimeout(() => {
+          rtc.answerTimer = null;
+          if (rtc.pc === pc && rtc.state !== 'connected') rtcDown();
+        }, 4500);
+      } catch (_) {
+        if (rtc.pc === pc) rtcDown();
+      }
+    })();
+  }
+
+  // -------------------------------------------------------------------------
   // Audio recibido del worklet / ScriptProcessor
   // -------------------------------------------------------------------------
+  /** Envía un bloque PCM en vivo por DataChannel directo o por WebSocket. */
+  function sendLiveBlock(buffer, samples) {
+    if (rtc.active) {
+      const dc = rtc.dc;
+      if (dc && dc.readyState === 'open') {
+        try {
+          // Si el canal se congestiona, es mejor saltar un bloque que acumular
+          // retardo; 4 KB ≈ 85 ms de audio a 48 KB/s.
+          if (dc.bufferedAmount <= 4096) {
+            dc.send(buffer);
+            rtc.sent += 1;
+          }
+          return;
+        } catch (_) { /* cae al respaldo WebSocket */ }
+      }
+      rtcDown();
+    }
+    if (!wsOpen()) return;
+    if (sendBatch > 1) {
+      // Modo nube (respaldo por WebSocket): juntar `sendBatch` bloques.
+      pendingPcm.push(samples.slice());
+      if (pendingPcm.length >= sendBatch) {
+        let total = 0;
+        for (const part of pendingPcm) total += part.length;
+        const merged = new Int16Array(total);
+        let off = 0;
+        for (const part of pendingPcm) { merged.set(part, off); off += part.length; }
+        pendingPcm = [];
+        sendPcm(merged.buffer);
+      }
+    } else {
+      sendPcm(buffer);
+    }
+  }
+
   /** Encola un bloque PCM respetando la contrapresión del WebSocket. */
   function sendPcm(pcm) {
     if (!wsOpen()) return;
@@ -791,25 +1040,9 @@
 
     if (live) {
       // Enviar PCM solo si el servidor ya nos marcó como micrófono activo.
-      // Si la red está congestionada, el bloque se encola (hasta ~1 s) en
-      // vez de perderse; si la cola desborda, se descarta la más antigua.
-      if (wsOpen()) {
-        if (sendBatch > 1) {
-          // Modo nube: juntamos `sendBatch` bloques antes de enviarlos.
-          pendingPcm.push(samples.slice());
-          if (pendingPcm.length >= sendBatch) {
-            let total = 0;
-            for (const part of pendingPcm) total += part.length;
-            const merged = new Int16Array(total);
-            let off = 0;
-            for (const part of pendingPcm) { merged.set(part, off); off += part.length; }
-            pendingPcm = [];
-            sendPcm(merged.buffer);
-          }
-        } else {
-          sendPcm(buffer);
-        }
-      }
+      // Preferimos el DataChannel directo (misma red, ~1 ms) y si no está
+      // disponible usamos el WebSocket con cola acotada para no acumular retardo.
+      sendLiveBlock(buffer, samples);
 
       // Empujar columnas al visualizador (scroll constante en el tiempo:
       // 6 columnas por cada 1024 muestras, aunque el bloque sea de 128).
@@ -1460,6 +1693,10 @@
       get wsConnected() { return wsConnected; },
       get usingWorklet() { return audio.usingWorklet; },
       get activeTab() { return activeTab; },
+      get rtcState() { return rtc.state; },
+      get rtcActive() { return rtc.active; },
+      get rtcAllowed() { return rtc.allowed; },
+      get rtcSent() { return rtc.sent; },
     };
   }
 

@@ -94,6 +94,14 @@
   let streamRunning = false;
   let localMuted = false;
 
+  // --- Audio directo celular -> pantalla (WebRTC DataChannel) ---
+  // En la misma red (Wi-Fi/hotspot) el PCM viaja directo y evita el relé por
+  // Internet (en la nube puede añadir 100–400 ms). El WebSocket sigue siendo
+  // el respaldo y el canal de control/señalización.
+  const rtcPeers = new Map();      // remoteId -> { remoteId, pc, dc, seq, open, disconnectTimer }
+  const rtcDirectIds = new Set();  // remotos que avisaron que envían por DataChannel
+  let rtcPackets = 0;              // diagnóstico: paquetes PCM recibidos por WebRTC
+
   let renderedEffect = null;
   let lastParamsSig = '';
   let toastTimer = null;
@@ -190,6 +198,7 @@
       activeRemoteId = null;
       activeName = null;
       remoteCount = 0;
+      closeAllRtcPeers();
       updateLiveUi();
       scheduleReconnect();
     };
@@ -218,6 +227,7 @@
         activeRemoteId = msg.activeRemoteId !== undefined ? msg.activeRemoteId : null;
         activeName = msg.activeName || null;
         mics = Array.isArray(msg.mics) ? msg.mics : [];
+        pruneRtcPeers();
         applyMicFxToEngine();
         renderedEffect = null;
         // Si ya hay un micrófono activo (p. ej. la pantalla se recargó o se
@@ -242,6 +252,7 @@
         activeRemoteId = msg.activeRemoteId !== undefined ? msg.activeRemoteId : null;
         activeName = msg.activeName || null;
         mics = Array.isArray(msg.mics) ? msg.mics : [];
+        pruneRtcPeers();
         if (state.multiMic) {
           reconcileMulti();
         } else if (activeRemoteId === null && streamWanted) {
@@ -326,6 +337,16 @@
         break;
       }
 
+      case 'rtc': {
+        handleRtcOffer(msg);
+        break;
+      }
+
+      case 'rtc-mode': {
+        handleRtcMode(msg);
+        break;
+      }
+
       case 'pong':
       default:
         break;
@@ -338,10 +359,177 @@
     if (state.multiMic && buffer.byteLength > 4) {
       // Trama con ID del remitente en los primeros 4 bytes (varios micros).
       const id = new DataView(buffer).getUint32(0, true);
+      if (rtcDirectIds.has(id)) return; // ese micrófono ya va por DataChannel
       engine.enqueuePcm(id, buffer.slice(4));
     } else {
+      if (activeRemoteId !== null && rtcDirectIds.has(activeRemoteId)) return;
       engine.enqueuePcm(buffer);
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Audio directo por WebRTC (señalización por el WebSocket)
+  // -------------------------------------------------------------------------
+  function closeRtcPeer(remoteId) {
+    rtcDirectIds.delete(remoteId);
+    const peer = rtcPeers.get(remoteId);
+    if (!peer) return;
+    rtcPeers.delete(remoteId);
+    clearTimeout(peer.disconnectTimer);
+    try {
+      if (peer.dc) {
+        peer.dc.onmessage = peer.dc.onopen = peer.dc.onclose = null;
+        peer.dc.close();
+      }
+    } catch (_) { /* ignorar */ }
+    try {
+      if (peer.pc) {
+        peer.pc.ondatachannel = peer.pc.onconnectionstatechange = null;
+        peer.pc.close();
+      }
+    } catch (_) { /* ignorar */ }
+  }
+
+  function closeAllRtcPeers() {
+    for (const id of Array.from(rtcPeers.keys())) closeRtcPeer(id);
+    rtcDirectIds.clear();
+  }
+
+  function pruneRtcPeers() {
+    if (!rtcPeers.size && !rtcDirectIds.size) return;
+    const ids = new Set(mics.map((m) => m && m.id));
+    for (const id of Array.from(rtcPeers.keys())) if (!ids.has(id)) closeRtcPeer(id);
+    for (const id of Array.from(rtcDirectIds)) if (!ids.has(id)) rtcDirectIds.delete(id);
+  }
+
+  function waitRtcIce(pc, ms) {
+    if (pc.iceGatheringState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        try { pc.removeEventListener('icegatheringstatechange', onChange); } catch (_) { /* ignorar */ }
+        clearTimeout(timer);
+        resolve();
+      };
+      const onChange = () => { if (pc.iceGatheringState === 'complete') finish(); };
+      const timer = setTimeout(finish, ms);
+      try { pc.addEventListener('icegatheringstatechange', onChange); } catch (_) { finish(); }
+    });
+  }
+
+  /** Oferta del celular -> respuesta de la pantalla (SDP por el WebSocket). */
+  async function handleRtcOffer(msg) {
+    const from = Number(msg.from);
+    const data = msg.data;
+    if (!Number.isInteger(from) || !data || data.kind !== 'offer') return;
+    if (typeof data.sdp !== 'string' || data.sdp.length > 20000) return;
+    const seq = Number(data.seq);
+    if (!Number.isFinite(seq)) return;
+    const Ctor = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+    if (typeof Ctor !== 'function') return;
+
+    const prev = rtcPeers.get(from);
+    if (prev && prev.seq >= seq) return;
+    closeRtcPeer(from);
+
+    const peer = { remoteId: from, pc: null, dc: null, seq, open: false, disconnectTimer: null };
+    rtcPeers.set(from, peer);
+    let pc;
+    let answer;
+    let sdp;
+    try {
+      pc = new Ctor({ iceServers: [] });
+      peer.pc = pc;
+      pc.ondatachannel = (ev) => {
+        if (rtcPeers.get(from) !== peer) return;
+        const dc = ev.channel;
+        peer.dc = dc;
+        try { dc.binaryType = 'arraybuffer'; } catch (_) { /* ignorar */ }
+        dc.onopen = () => {
+          if (rtcPeers.get(from) === peer) peer.open = true;
+        };
+        dc.onmessage = (e) => {
+          if (rtcPeers.get(from) !== peer) return;
+          if (e.data instanceof ArrayBuffer) {
+            handleRtcPcm(from, e.data);
+          } else if (e.data && typeof e.data.arrayBuffer === 'function') {
+            e.data.arrayBuffer().then((buf) => {
+              if (rtcPeers.get(from) === peer) handleRtcPcm(from, buf);
+            }).catch(() => {});
+          }
+        };
+        dc.onclose = () => {
+          if (rtcPeers.get(from) === peer) closeRtcPeer(from);
+        };
+      };
+      pc.onconnectionstatechange = () => {
+        if (rtcPeers.get(from) !== peer) return;
+        const s = pc.connectionState;
+        if (s === 'failed' || s === 'closed') {
+          closeRtcPeer(from);
+        } else if (s === 'disconnected') {
+          clearTimeout(peer.disconnectTimer);
+          peer.disconnectTimer = setTimeout(() => {
+            if (rtcPeers.get(from) === peer && pc.connectionState === 'disconnected') closeRtcPeer(from);
+          }, 1500);
+        } else if (s === 'connected' || s === 'completed') {
+          clearTimeout(peer.disconnectTimer);
+        }
+      };
+      await pc.setRemoteDescription({ type: 'offer', sdp: data.sdp });
+      if (rtcPeers.get(from) !== peer) return;
+      answer = await pc.createAnswer();
+      if (rtcPeers.get(from) !== peer) return;
+      await pc.setLocalDescription(answer);
+      await waitRtcIce(pc, 900);
+      if (rtcPeers.get(from) !== peer) return;
+      sdp = pc.localDescription && pc.localDescription.sdp;
+      if (!sdp || !wsOpen()) return;
+      ws.send(JSON.stringify({ type: 'rtc', to: from, data: { kind: 'answer', sdp, seq } }));
+    } catch (_) {
+      if (rtcPeers.get(from) === peer) closeRtcPeer(from);
+    }
+  }
+
+  /** Paquetes PCM recibidos por DataChannel (directo del celular). */
+  function handleRtcPcm(remoteId, buffer) {
+    if (!streamRunning || !engine || !audioReady) return;
+    if (pcmIgnoreUntil && performance.now() < pcmIgnoreUntil) return;
+    if (!buffer || !buffer.byteLength) return;
+    let bufId;
+    if (state.multiMic) {
+      const m = mics.find((x) => x && x.id === remoteId);
+      if (!m || !m.on || m.muted) return;
+      bufId = remoteId;
+    } else {
+      if (remoteId !== activeRemoteId || state.muted) return;
+      bufId = 0;
+    }
+    if (!rtcDirectIds.has(remoteId)) {
+      // Primer paquete directo: activar de inmediato sin esperar el aviso por
+      // WebSocket (en la nube ese aviso puede tardar 100–400 ms). Así suena
+      // al instante y se descarta lo que quedara del camino WebSocket.
+      rtcDirectIds.add(remoteId);
+      engine.resetSourceBuffer(bufId);
+    }
+    rtcPackets++;
+    if (state.multiMic) engine.enqueuePcm(remoteId, buffer);
+    else engine.enqueuePcm(buffer);
+  }
+
+  /** El celular avisa que empieza/deja de enviar por DataChannel. */
+  function handleRtcMode(msg) {
+    const from = Number(msg.from);
+    if (!Number.isInteger(from)) return;
+    const on = Boolean(msg.on);
+    if (rtcDirectIds.has(from) === on) return; // sin cambio: no tocar el audio
+    if (on) rtcDirectIds.add(from);
+    else rtcDirectIds.delete(from);
+    if (!engine) return;
+    if (state.multiMic) engine.resetSourceBuffer(from);
+    else if (from === activeRemoteId) engine.resetSourceBuffer(0);
   }
 
   function liveMics() {
@@ -1996,6 +2184,9 @@
   // -------------------------------------------------------------------------
   // Arranque
   // -------------------------------------------------------------------------
+  // Al cerrar/recargar la pantalla, cerrar los canales directos para que los
+  // celulares pasen al respaldo WebSocket y vuelvan a negociar al instante.
+  window.addEventListener('pagehide', closeAllRtcPeers);
   buildDock();
   updateMuteUi();
   updateFullscreenUi();
@@ -2021,6 +2212,15 @@
       get mixerOpen() { return el.mixerDock ? !el.mixerDock.hidden : false; },
       get wsConnected() { return wsConnected; },
       get localMuted() { return localMuted; },
+      get rtcPeers() {
+        return Array.from(rtcPeers.values()).map((p) => ({
+          id: p.remoteId, seq: p.seq, open: p.open,
+          pc: p.pc ? p.pc.connectionState : null,
+          dc: p.dc ? p.dc.readyState : null,
+        }));
+      },
+      get rtcDirectIds() { return Array.from(rtcDirectIds); },
+      get rtcPackets() { return rtcPackets; },
       get tvMode() { return TV_MODE; },
       get focusId() {
         const a = document.activeElement;

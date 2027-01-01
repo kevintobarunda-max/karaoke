@@ -13,32 +13,35 @@
   const SAMPLE_RATE = 24000;
 
   // --- Colchón adaptativo de baja latencia ---
-  // En una red estable el colchón ronda los ~18 ms. Si llegan retardos o se
-  // vacía el buffer, se amplía poco, con cada underrun; vuelve a bajar cuando
-  // la red se estabiliza.
+  // En una red estable (LAN/Wi-Fi local) el colchón ronda los ~10–14 ms para
+  // que la voz se oiga casi al instante. Si llegan retardos o se vacía el
+  // buffer, se amplía poco a poco; vuelve a bajar al estabilizarse la red.
   //  · Si el retardo se dispara (ráfaga), se descartan bloques atrasados
   //    para no acumular latencia; si el buffer se queda corto, se recoloca.
   //  · La velocidad de reproducción se ajusta ±3 % como máximo para seguir
   //    la deriva de reloj entre el celular y la pantalla sin cortes.
-  const MIN_LEAD = 0.018;      // colchón mínimo (18 ms)
-  const MAX_LEAD = 0.30;       // tope duro: si se supera, se reinicia el buffer
-  const MAX_TARGET = 0.09;     // techo del colchón adaptativo (90 ms bajo estrés)
+  const MIN_LEAD = 0.010;      // colchón mínimo (10 ms)
+  const MAX_LEAD = 0.22;       // tope duro: si se supera, se reinicia el buffer
+  const MAX_TARGET = 0.070;    // techo del colchón adaptativo (70 ms bajo estrés)
   const LOW_WATER = 0.004;     // por debajo de esto consideramos underrun
-  const DROP_SLACK = 0.025;    // margen sobre el objetivo antes de descartar
-  const STRESS_SLACK = 0.045;  // margen extra cuando la red va justa: se absorbe
+  const DROP_SLACK = 0.014;    // margen sobre el objetivo antes de descartar
+  const STRESS_SLACK = 0.035;  // margen extra cuando la red va justa: se absorbe
                                // la ráfaga en vez de descartarla (menos saltos)
   const JITTER_GAIN = 3;       // margen extra por cada segundo de jitter medido
   const JITTER_ALPHA = 0.06;   // suavizado EWMA del retardo de llegada
   const JITTER_CLAMP = 0.03;   // un retardo mayor se considera pico aislado
-  const BOOST_STEP = 0.010;    // colchón extra al detectar un underrun (10 ms)
-  const MAX_BOOST = 0.08;      // tope del extra acumulado por underruns (80 ms)
+  const BOOST_STEP = 0.006;    // colchón extra al detectar un underrun (6 ms)
+  const MAX_BOOST = 0.050;     // tope del extra acumulado por underruns (50 ms)
   const LONG_GAP = 0.12;       // pausa que reinicia el buffer (hilo o red cortados)
   const RATE_DEADBAND = 0.003; // banda muerta (±3 ms) antes de ajustar velocidad
   const RATE_TAU = 0.35;       // constante de tiempo del ajuste de velocidad (s)
   const MAX_SPEEDUP = 0.03;    // acelerar como máximo +3 % (deriva de reloj/ráfagas)
   const MAX_SLOWDOWN = 0.025;  // frenar como máximo −2,5 % (deriva de reloj lenta)
-  const BOOST_HOLD = 3;        // segundos estables antes de reducir el boost
-  const BOOST_DECAY = 0.010;   // reducción del boost por segundo estable (s)
+  const BOOST_HOLD = 1.2;      // segundos estables antes de reducir el boost
+  const BOOST_DECAY = 0.008;   // reducción del boost por segundo estable (s)
+  // Colchón extra mientras suena música de YouTube (el video compite por el
+  // Wi-Fi/CPU): pequeño, solo para absorber la contienda sin notar retardo.
+  const SMOOTH_BONUS = 0.008;
   const CURVE_SAMPLES = 2048;
 
   function clamp(v, lo, hi) {
@@ -756,11 +759,11 @@
 
     /**
      * Modo suave: al sonar música de YouTube, el video compite por el Wi-Fi
-     * y la CPU; un colchón algo mayor (+25 ms) absorbe la contienda sin
-     * cortes audibles. Al detener la música vuelve a la latencia mínima.
+     * y la CPU; un colchón algo mayor absorbe la contienda sin cortes
+     * audibles. Al detener la música vuelve a la latencia mínima.
      */
     setSmoothMode(on) {
-      this.smoothBonus = on ? 0.025 : 0;
+      this.smoothBonus = on ? SMOOTH_BONUS : 0;
       // No hace falta forzar nada: el control de velocidad drena o rellena
       // la diferencia suavemente con los siguientes paquetes.
     }
@@ -807,6 +810,25 @@
         this.sources.delete(src);
       }
       b.nodes.clear();
+    }
+
+    /**
+     * Reinicia solo el colchón de un micrófono (conserva su cadena de
+     * efectos): se usa al cambiar entre audio directo (WebRTC) y el relé
+     * WebSocket, para empezar el nuevo camino sin audio viejo encolado.
+     */
+    resetSourceBuffer(id) {
+      const b = this.buffers.get(id);
+      if (!b) return;
+      this.flushSource(id);
+      b.nextTime = 0;
+      b.lastArrival = 0;
+      b.lastDur = 0;
+      b.arrivalJitter = 0;
+      b.boost = 0;
+      b.lastUnderrunAt = performance.now() / 1000;
+      b.lastLead = 0;
+      b.lastRate = 1;
     }
 
     /** Olvida por completo a un micrófono (se salió de la mezcla). */
@@ -994,7 +1016,7 @@
     }
 
     try {
-      await ctx.audioWorklet.addModule('/worklets/voz-fx.js?v=2');
+      await ctx.audioWorklet.addModule('/worklets/voz-fx.js?v=3');
     } catch (err) {
       try { ctx.close(); } catch (_) { /* ignorar */ }
       throw new Error('No se pudieron cargar los efectos de voz. Recarga la página e inténtalo de nuevo.');

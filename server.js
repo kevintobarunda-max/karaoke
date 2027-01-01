@@ -649,6 +649,9 @@ function attachWebSocket(server) {
       activeName: activeName(),
       mics: micsList(),
       sampleRate: 24000,
+      // Audio directo por WebRTC (DataChannel) entre celular y pantalla en la
+      // misma red; el relé WebSocket sigue disponible como respaldo.
+      rtc: true,
     });
     broadcastPresence();
 
@@ -799,6 +802,38 @@ function attachWebSocket(server) {
             payload.text = text;
           }
           broadcastToRole('host', payload);
+          break;
+        }
+        case 'rtc': {
+          // Señalización WebRTC (oferta del celular -> pantalla; respuesta al
+          // revés). Solo se reenvía SDP acotado; el audio va por DataChannel.
+          if (client.role !== 'remote' && client.role !== 'host') return;
+          const data = msg.data;
+          if (!data || typeof data !== 'object') return;
+          const kind = data.kind === 'offer' || data.kind === 'answer' ? data.kind : '';
+          const sdp = typeof data.sdp === 'string' ? data.sdp : '';
+          const seq = Number(data.seq);
+          if (!kind || !sdp || sdp.length > 20000 || !Number.isFinite(seq)) return;
+          const payload = { type: 'rtc', from: client.id, data: { kind, sdp, seq } };
+          if (kind === 'offer') {
+            if (client.role !== 'remote') return;
+            broadcastToRole('host', payload);
+          } else {
+            if (client.role !== 'host') return;
+            const to = Number(msg.to);
+            if (!Number.isInteger(to)) return;
+            let target = null;
+            for (const c of clients) {
+              if (c.id === to && c.role === 'remote') { target = c; break; }
+            }
+            if (target) sendTo(target, payload);
+          }
+          break;
+        }
+        case 'rtc-mode': {
+          // El celular avisa que empieza o deja de enviar audio directo.
+          if (client.role !== 'remote' || typeof msg.on !== 'boolean') return;
+          broadcastToRole('host', { type: 'rtc-mode', from: client.id, on: msg.on });
           break;
         }
         case 'ping': {

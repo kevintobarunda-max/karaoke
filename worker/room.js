@@ -196,11 +196,15 @@ export class Room {
       activeName: this.activeName(),
       mics: this.micsList(),
       sampleRate: 24000,
-      // Modo nube: el celular agrupa 4 bloques (512 muestras ≈ 21 ms) por
-      // mensaje WebSocket. Reduce 4x la cuota del Durable Object y la sobrecarga.
-      batchBlocks: 4,
+      // Modo nube (respaldo por WebSocket): el celular agrupa 2 bloques
+      // (256 muestras ≈ 10,7 ms) por mensaje para reducir el retardo de
+      // agrupación sin disparar el tráfico como con 1.
+      batchBlocks: 2,
       // Marca de soporte del control remoto (la usa la pestaña del celular).
       ctl: true,
+      // Audio directo por WebRTC (DataChannel) en la misma red; si no hay
+      // conexión directa, el audio sigue por el WebSocket del Durable Object.
+      rtc: true,
     });
     this.broadcastPresence();
 
@@ -372,6 +376,38 @@ export class Room {
           payload.text = text;
         }
         this.broadcastToRole('host', payload);
+        break;
+      }
+      case 'rtc': {
+        // Señalización WebRTC: el celular manda la oferta y la pantalla la
+        // respuesta. El audio en vivo viaja directo por DataChannel si ambos
+        // están en la misma red; este relé solo transporta el SDP.
+        if (client.role !== 'remote' && client.role !== 'host') return;
+        const data = msg.data;
+        if (!data || typeof data !== 'object') return;
+        const kind = data.kind === 'offer' || data.kind === 'answer' ? data.kind : '';
+        const sdp = typeof data.sdp === 'string' ? data.sdp : '';
+        const seq = Number(data.seq);
+        if (!kind || !sdp || sdp.length > 20000 || !Number.isFinite(seq)) return;
+        const payload = { type: 'rtc', from: client.id, data: { kind, sdp, seq } };
+        if (kind === 'offer') {
+          if (client.role !== 'remote') return;
+          this.broadcastToRole('host', payload);
+        } else {
+          if (client.role !== 'host') return;
+          const to = Number(msg.to);
+          if (!Number.isInteger(to)) return;
+          const target = this.clients.get(to);
+          if (!target || target.role !== 'remote') return;
+          this.sendTo(target, payload);
+        }
+        break;
+      }
+      case 'rtc-mode': {
+        // Aviso de cambio de transporte (directo <-> relé) para que la
+        // pantalla reinicie el colchón del micrófono sin mezclar caminos.
+        if (client.role !== 'remote' || typeof msg.on !== 'boolean') return;
+        this.broadcastToRole('host', { type: 'rtc-mode', from: client.id, on: msg.on });
         break;
       }
       case 'ping': {
