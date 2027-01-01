@@ -20,6 +20,11 @@
   // cuando la red se despeja. Menos cortes en redes inestables.
   const SENDQ_MAX = 192;
   const WS_BACKPRESSURE = 64 * 1024;
+  // En la nube (Cloudflare) el servidor pide agrupar varios bloques en un solo
+  // mensaje WebSocket (menos mensajes = menos cuota del Durable Object y menos
+  // sobrecarga). En local llega batchBlocks=1 y se envía cada bloque al instante.
+  let sendBatch = 1;
+  let pendingPcm = [];
 
   const DEFAULT_STATE = {
     effect: 'original', intensity: 70, reverbSize: 55, echoTime: 280, echoFeedback: 38,
@@ -206,6 +211,7 @@
       everConnected = true;
       reconnectDelay = 500;
       sendQ.length = 0;   // La conexión nueva parte limpia
+      pendingPcm = [];
       updateUi();
     };
     sock.onmessage = (ev) => {
@@ -220,6 +226,7 @@
       ws = null;
       wsConnected = false;
       activeRemoteId = null;
+      pendingPcm = [];
       claimPendingUntil = 0;
       clearTimeout(claimTimer);
       scheduleReconnect();
@@ -260,6 +267,8 @@
     switch (msg.type) {
       case 'welcome': {
         myId = msg.id;
+        sendBatch = Math.max(1, Math.min(8, Math.round(Number(msg.batchBlocks) || 1)));
+        pendingPcm = [];
         state = normalizeState(msg.state);
         hostOnline = Boolean(msg.hostOnline);
         remoteCount = Number(msg.remoteCount) || 0;
@@ -688,6 +697,21 @@
   // -------------------------------------------------------------------------
   // Audio recibido del worklet / ScriptProcessor
   // -------------------------------------------------------------------------
+  /** Encola un bloque PCM respetando la contrapresión del WebSocket. */
+  function sendPcm(pcm) {
+    if (!wsOpen()) return;
+    if (ws.bufferedAmount >= WS_BACKPRESSURE) {
+      sendQ.push(pcm);
+      if (sendQ.length > SENDQ_MAX) sendQ.splice(0, sendQ.length - SENDQ_MAX);
+      return;
+    }
+    while (sendQ.length && ws.bufferedAmount < WS_BACKPRESSURE) {
+      const queued = sendQ.shift();
+      try { ws.send(queued); } catch (_) { sendQ.unshift(queued); break; }
+    }
+    try { ws.send(pcm); } catch (_) { sendQ.push(pcm); }
+  }
+
   function handlePcmBuffer(buffer) {
     let samples;
     try { samples = new Int16Array(buffer); } catch (_) { return; }
@@ -710,15 +734,20 @@
       // Si la red está congestionada, el bloque se encola (hasta ~1 s) en
       // vez de perderse; si la cola desborda, se descarta la más antigua.
       if (wsOpen()) {
-        if (ws.bufferedAmount >= WS_BACKPRESSURE) {
-          sendQ.push(buffer);
-          if (sendQ.length > SENDQ_MAX) sendQ.splice(0, sendQ.length - SENDQ_MAX);
-        } else {
-          while (sendQ.length && ws.bufferedAmount < WS_BACKPRESSURE) {
-            const queued = sendQ.shift();
-            try { ws.send(queued); } catch (_) { sendQ.unshift(queued); break; }
+        if (sendBatch > 1) {
+          // Modo nube: juntamos `sendBatch` bloques antes de enviarlos.
+          pendingPcm.push(samples.slice());
+          if (pendingPcm.length >= sendBatch) {
+            let total = 0;
+            for (const part of pendingPcm) total += part.length;
+            const merged = new Int16Array(total);
+            let off = 0;
+            for (const part of pendingPcm) { merged.set(part, off); off += part.length; }
+            pendingPcm = [];
+            sendPcm(merged.buffer);
           }
-          try { ws.send(buffer); } catch (_) { sendQ.push(buffer); }
+        } else {
+          sendPcm(buffer);
         }
       }
 
@@ -742,6 +771,8 @@
           waveData[WAVE_COLS - segs + s] = Math.min(1, Math.pow(r, 0.5) * 2.35);
         }
       }
+    } else {
+      pendingPcm = [];
     }
   }
 

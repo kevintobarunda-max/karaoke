@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "voztv",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-12-31",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    // Rutas que deben pasar por el Worker antes de buscar un archivo estático.
+    "run_worker_first": [
+      "/api/*",
+      "/ws",
+      "/m",
+      "/m/*",
+      "/remote",
+      "/remote/*",
+      "/tv",
+      "/tv/*",
+      "/favicon.ico"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "Room" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] }
+  ]
+}

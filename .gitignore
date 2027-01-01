@@ -9,3 +9,8 @@ certs/
 *.log
 npm-debug.log*
 .DS_Store
+
+# Cloudflare / Wrangler (estado local y secretos)
+.wrangler/
+.dev.vars
+.dev.vars.*

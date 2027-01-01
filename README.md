@@ -169,9 +169,48 @@ La pantalla de VozTV es una página web normal: lo único que necesitas es que l
 
 > Abre Chrome **después** de elegir la salida de audio: Chrome reproduce por la salida que esté activa en el sistema. Si no se oye nada, revisa el icono de altavoz de macOS y el botón de silencio de la pantalla (`M`).
 
-### Opción C · Televisores con navegador
+### Opción C · Televisores con navegador (control remoto)
 
-Algunos televisores tienen navegador propio, pero no todos soportan AudioWorklet ni el audio en segundo plano. Si la pantalla no activa el audio o no aparecen los efectos, usa AirPlay o HDMI desde la Mac.
+Si tu TV tiene navegador propio (Samsung Tizen, LG webOS, Android TV / Google TV, Fire TV…), puedes abrir VozTV directamente en la TV y manejarla con el control remoto, sin Mac:
+
+1. Publica VozTV en Cloudflare (`npm run cf:deploy`) o usa el servidor local si la TV entra a tu red.
+2. En el navegador de la TV abre la URL terminada en **`/tv`**: `https://voztv.<tu-subdominio>.workers.dev/tv`. Esa ruta activa el **modo TV** aunque el navegador no se identifique como Smart TV (también puedes forzarlo con `?tv=1`; en la mayoría de TVs se detecta solo).
+3. Pulsa **OK** en «Activar audio» y escanea el QR con el celular.
+
+| Control | Acción |
+| --- | --- |
+| `◀` `▲` `▼` `▶` | Mover el foco entre botones, efectos y paneles |
+| `OK` | Seleccionar o activar (aplicar efecto, abrir música o mezclador) |
+| `◀` `▶` sobre un deslizador o selector | Bajar / subir volumen o cambiar la calidad del vídeo |
+| `Atrás` / `Back` / `Esc` | Cerrar el panel abierto (música, mezclador, modo teatro) y volver |
+
+El foco se marca con un anillo blanco y un halo de color para verlo desde el sofá. En modo TV las flechas mueven el foco y **OK** activa; los atajos de letras quedan solo para Mac/PC. En música, `▲` `▼` recorren los controles del reproductor (calidad, volumen, **Grande**, **Detener**) y `◀` `▶` ajustan el valor; **Grande** oculta los resultados y agranda el vídeo. La intensidad y los ajustes finos se cambian desde el celular.
+
+> Algunos televisores antiguos no soportan AudioWorklet o el audio en segundo plano. Si la pantalla no activa el audio o no aparecen los efectos, usa AirPlay o HDMI desde la Mac.
+
+---
+
+## En la nube: Cloudflare Workers (opcional)
+
+Además del servidor local, VozTV se puede publicar en **Cloudflare Workers** con un **Durable Object** (sala única que retransmite el audio y guarda el estado):
+
+- URL fija y HTTPS válido (`https://voztv.<tu-subdominio>.workers.dev`), sin avisos de certificado en el celular y sin abrir puertos en tu router.
+- La pantalla (Mac/TV) abre esa URL y reproduce el audio; en una TV con navegador abre `https://voztv.<tu-subdominio>.workers.dev/tv` para usar el control remoto. Los celulares escanean el QR que genera la nube. Ambos pueden estar en redes distintas.
+- **No uses Cloudflare Pages para VozTV**: Pages solo sirve archivos estáticos y no ejecuta el servidor WebSocket (falla con `Executing user build command` o la app queda sin conectar).
+
+```bash
+npx wrangler login     # inicia sesión en tu cuenta de Cloudflare (se abre el navegador)
+npm run cf:deploy      # publica el Worker y muestra tu URL https://voztv.<subdominio>.workers.dev
+npm run cf:dev         # prueba local con el runtime de Cloudflare en http://localhost:8787
+```
+
+> `wrangler` necesita **Node 22 o superior** (el servidor local funciona con Node 18). En la Mac con Homebrew: `PATH="/opt/homebrew/bin:$PATH" npm run cf:deploy`.
+
+**Importante sobre latencia y cuotas:**
+
+- En modo nube el audio viaja *celular → Cloudflare → pantalla*, así que hay algo más de latencia que usando el servidor local en la misma Wi-Fi. El motor adaptativo lo compensa, pero si buscas el mínimo retardo, usa el servidor local.
+- El plan gratuito de Workers incluye 100.000 solicitudes diarias al Durable Object; el audio entrante se cuenta a razón de 20 mensajes por solicitud (≈34.000 solicitudes por hora y micrófono). Para sesiones cortas alcanza; para fiestas largas conviene el plan pago (desde 5 USD/mes) o el servidor local.
+- El reproductor de YouTube y la búsqueda (`/api/yt-search`) se ejecutan desde la nube; si YouTube cambiaría su página, la búsqueda devolvería error y se puede seguir pegando el enlace o usando el servidor local.
 
 ---
 
@@ -297,7 +336,7 @@ Endpoints útiles:
 
 - `GET /api/health` → estado del servidor.
 - `GET /api/info` → IPs de la red, URL del celular y del host, y el QR en SVG.
-- `GET /` → pantalla (host). `GET /m` → control remoto del celular.
+- `GET /` → pantalla (host). `GET /tv` → pantalla en modo TV (control remoto). `GET /m` → control remoto del celular.
 
 ---
 
@@ -305,7 +344,13 @@ Endpoints útiles:
 
 ```
 voz-tv/
-├── server.js                  Servidor HTTPS + WebSocket + QR + estado
+├── server.js                  Servidor local HTTPS + WebSocket + QR + estado
+├── wrangler.jsonc             Configuración de Cloudflare Workers
+├── worker/                    Versión para Cloudflare Workers (nube)
+│   ├── index.js               Rutas: API, /ws, estáticos y QR
+│   ├── room.js                Durable Object: sala, estado y audio
+│   ├── shared.js              Estado por defecto y validación
+│   └── yt.js                  Búsqueda en YouTube
 ├── package.json
 ├── certs/                     Certificado local autofirmado (se genera solo)
 ├── tools/
@@ -320,7 +365,7 @@ voz-tv/
     ├── js/
     │   ├── effects.js         Metadatos compartidos de efectos
     │   ├── host-audio.js      Motor de audio y cadena de efectos (Web Audio)
-    │   ├── host.js            Lógica de la pantalla (WebSocket, QR, visualizador)
+    │   ├── host.js            Lógica de la pantalla (WebSocket, QR, visualizador, modo TV)
     │   └── remote.js          Lógica del celular (micrófono, controles, visualizador)
     └── worklets/
         ├── capture.js         Captura del micrófono → PCM 24 kHz
@@ -337,7 +382,7 @@ Para comprobar los procesadores de audio sin abrir el navegador:
 node tools/test-worklets.js
 ```
 
-Ejecuta 13 pruebas offline (captura, bloques de baja latencia, cambio de tono, autotune y niveles) y muestra el resultado de cada una.
+Ejecuta 14 pruebas offline (captura, bloques de baja latencia, cambio de tono, autotune —incluido el trap de retune rápido— y niveles) y muestra el resultado de cada una.
 
 ---
 

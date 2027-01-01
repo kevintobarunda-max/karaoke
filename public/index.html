@@ -84,7 +84,7 @@
           </div>
           <div class="fx-params" id="fxParams"></div>
         </div>
-        <p class="fx-original-note" id="fxOriginalNote">Tu voz entra limpia. Elige un efecto en el celular o pulsa <kbd>2</kbd>–<kbd>0</kbd> o <kbd>D</kbd>.</p>
+        <p class="fx-original-note" id="fxOriginalNote"><span class="kbd-only">Tu voz entra limpia. Elige un efecto en el celular o pulsa <kbd>2</kbd>–<kbd>0</kbd> o <kbd>D</kbd>.</span><span class="tv-only">Tu voz entra limpia. Elige un efecto con el control de la TV o desde el celular.</span></p>
         <div class="mic-fx-row" id="micFxRow" hidden aria-label="Efectos por micrófono"></div>
       </section>
 
@@ -113,7 +113,7 @@
 
     <footer class="dock-wrap">
       <div class="dock" id="fxDock" role="group" aria-label="Efectos de voz"></div>
-      <div class="hints" aria-hidden="true">
+      <div class="hints hints-kbd" aria-hidden="true">
         <span><kbd>1</kbd>–<kbd>0</kbd> y <kbd>D</kbd> efectos</span>
         <span><kbd>←</kbd> <kbd>→</kbd> intensidad</span>
         <span><kbd>↑</kbd> <kbd>↓</kbd> cambiar efecto</span>
@@ -123,6 +123,12 @@
         <span><kbd>V</kbd> mezclador</span>
         <span><kbd>M</kbd> silenciar</span>
         <span><kbd>F</kbd> pantalla completa</span>
+      </div>
+      <div class="hints hints-tv" aria-hidden="true">
+        <span><kbd>◀</kbd> <kbd>▲</kbd> <kbd>▼</kbd> <kbd>▶</kbd> mover</span>
+        <span><kbd>OK</kbd> seleccionar</span>
+        <span><kbd>◀</kbd> <kbd>▶</kbd> ajustar</span>
+        <span><kbd>Atrás</kbd> cerrar / volver</span>
       </div>
     </footer>
   </div>
@@ -141,7 +147,7 @@
         <span id="gateBtnText">Activar audio</span>
       </button>
       <p class="gate-error" id="gateError" role="alert" hidden></p>
-      <p class="gate-note">El navegador necesita un toque para poder reproducir sonido.</p>
+      <p class="gate-note"><span class="kbd-only">El navegador necesita un toque para poder reproducir sonido.</span><span class="tv-only">Pulsa <kbd>OK</kbd> en el control de la TV para activar el sonido.</span></p>
     </div>
   </div>
 

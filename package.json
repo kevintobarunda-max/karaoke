@@ -7,13 +7,19 @@
   "scripts": {
     "start": "node server.js",
     "start:open": "node server.js & sleep 1; open https://localhost:3443/",
-    "info": "node -e \"console.log(require('os').networkInterfaces())\""
+    "info": "node -e \"console.log(require('os').networkInterfaces())\"",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
     "qrcode": "^1.5.4",
+    "qrcode-generator": "^2.0.4",
     "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
   }
 }

@@ -110,6 +110,7 @@
   let visualActive = false;
 
   const GATE_SUB_DEFAULT = 'Toca el botón para activar el audio de esta pantalla. Después escanea el QR con tu celular.';
+  const GATE_SUB_DEFAULT_TV = 'Pulsa OK en el control de la TV para activar el audio de esta pantalla. Después escanea el QR con tu celular.';
 
   // -------------------------------------------------------------------------
   // Utilidades
@@ -407,9 +408,19 @@
   // Mezclador de volumen (voz / pista) — tecla V
   // -------------------------------------------------------------------------
   function setMixerOpen(open) {
+    const active = document.activeElement;
+    const wasInside = !!(active && el.mixerDock.contains(active));
     el.mixerDock.hidden = !open;
     if (el.mixBtn) el.mixBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
-    if (open) syncMixerUi();
+    if (open) {
+      syncMixerUi();
+      // Si el modo música (full/big) tiene el foco, no se lo robamos.
+      if (TV_MODE && !music.big && (el.musicDock.hidden || music.mode !== 'full')) {
+        tvFocusNode(el.mixVoice || el.mixTrack || el.mixerCloseBtn);
+      }
+    } else if (TV_MODE && wasInside) {
+      tvFocusNode(el.mixBtn);
+    }
   }
 
   function toggleMixer() {
@@ -445,12 +456,14 @@
   const music = { mode: 'off', playing: null, searching: false, big: false, api: null, usingApi: false };
 
   function setMusicMode(mode) {
+    const prev = music.mode;
     if (mode === 'off') music.big = false;
     music.mode = mode;
     el.musicDock.hidden = mode === 'off';
     el.musicDock.dataset.mode = mode;
     el.musicDock.dataset.big = music.big ? 'true' : 'false';
     if (el.musicBtn) el.musicBtn.setAttribute('aria-pressed', mode !== 'off' ? 'true' : 'false');
+    tvOnMusicModeChange(prev, mode);
   }
 
   /** Reproductor ampliado ("teatro") para leer las letras; Esc vuelve atrás. */
@@ -458,6 +471,13 @@
     if (!music.playing) return;
     music.big = !music.big;
     el.musicDock.dataset.big = music.big ? 'true' : 'false';
+    if (TV_MODE) {
+      const active = document.activeElement;
+      if (active && el.musicDock.contains(active)) {
+        tvScrollTo(active);
+        setTimeout(() => { if (document.activeElement === active) tvScrollTo(active); }, 150);
+      }
+    }
   }
 
   function closeMusicDock() {
@@ -512,10 +532,15 @@
       if (!data || !data.ok) throw new Error((data && data.error) || 'Búsqueda fallida');
       renderMusicResults(data.items || []);
       el.musicStatus.textContent = (data.items && data.items.length)
-        ? 'Toca una canción para reproduceirla.'
+        ? (TV_MODE ? 'Elige una canción con OK.' : 'Toca una canción para reproducirla.')
         : 'Sin resultados. Prueba con otro nombre.';
+      if (TV_MODE) {
+        const first = el.musicResults.querySelector('.music-item');
+        tvFocusNode(first || el.musicQuery);
+      }
     } catch (_) {
-      el.musicStatus.textContent = 'No se pudo buscar en YouTube. ¿La Mac tiene internet?';
+      el.musicStatus.textContent = 'No se pudo buscar en YouTube. ¿Tiene internet la pantalla?';
+      if (TV_MODE) tvFocusNode(el.musicQuery);
     } finally {
       music.searching = false;
       el.musicSearchBtn.disabled = false;
@@ -577,6 +602,8 @@
     // Modo suave: con video sonando, el colchón se amplía para absorber la
     // contienda de red/CPU y no haya cortes en la voz.
     if (engine) engine.setSmoothMode(true);
+    // En TV, tras elegir canción el foco pasa al reproductor (para ampliar con OK).
+    if (TV_MODE) tvFocusNode(el.musicBigBtn || el.musicStopBtn);
 
     const okApi = await loadYtApi();
     if (music.playing !== item) return; // cambiaron de canción mientras cargaba
@@ -676,11 +703,17 @@
     el.gateBtn.disabled = audioStarting;
     if (pending && !audioStarting) {
       const n = state.multiMic ? liveMics().length : 1;
-      el.gateSub.textContent = n > 1
-        ? `${n} celulares ya están conectados. Toca el botón para activar el audio y escucharlos en esta pantalla.`
-        : `${activeName || 'Un celular'} ya está conectado. Toca el botón para activar el audio y escucharlo en esta pantalla.`;
+      if (TV_MODE) {
+        el.gateSub.textContent = n > 1
+          ? `${n} celulares ya están conectados. Pulsa OK para activar el audio y escucharlos en esta pantalla.`
+          : `${activeName || 'Un celular'} ya está conectado. Pulsa OK para activar el audio y escucharlo en esta pantalla.`;
+      } else {
+        el.gateSub.textContent = n > 1
+          ? `${n} celulares ya están conectados. Toca el botón para activar el audio y escucharlos en esta pantalla.`
+          : `${activeName || 'Un celular'} ya está conectado. Toca el botón para activar el audio y escucharlo en esta pantalla.`;
+      }
     } else if (!audioStarting) {
-      el.gateSub.textContent = GATE_SUB_DEFAULT;
+      el.gateSub.textContent = TV_MODE ? GATE_SUB_DEFAULT_TV : GATE_SUB_DEFAULT;
     }
   }
 
@@ -728,6 +761,7 @@
       setTimeout(() => {
         if (audioReady) el.audioGate.hidden = true;
       }, 650);
+      if (TV_MODE) tvEnsureFocus();
       renderState();
       updateGateUi();
       updateLiveUi();
@@ -1016,6 +1050,7 @@
 
     if (audioReady && engine) engine.syncState(state);
     updateLiveUi();
+    if (TV_MODE) tvEnsureFocus();
   }
 
   /** Chips con el efecto que elige cada micrófono (modo perMicFx). */
@@ -1339,6 +1374,364 @@
   }
 
   // -------------------------------------------------------------------------
+  // Modo TV: navegación con control remoto básico (flechas + OK + Atrás)
+  // -------------------------------------------------------------------------
+  // Se activa en /tv, con ?tv=1 o al detectar un navegador de Smart TV;
+  // ?tv=0 lo desactiva aunque la ruta sea /tv.
+  const TV_UA_RE = /smarttv|smart-tv|smart tv|tizen|web0s|webos|netcast|hbbtv|android tv|googletv|google tv|bravia|aft[mbd]|firetv|fire tv|crkey|opera tv|viera|aquos|hisense|vidaa|coocaa|mibox|mitv|tv bro/i;
+  const tvParams = new URLSearchParams(location.search);
+  const tvUa = navigator.userAgent || '';
+  const TV_MODE = tvParams.get('tv') === '1'
+    || (tvParams.get('tv') !== '0' && (
+      /\/tv\/?$/.test(location.pathname)
+      || TV_UA_RE.test(tvUa)
+      || (/Android/i.test(tvUa) && !/Mobile/i.test(tvUa))
+    ));
+  const TV_NAV_SELECTOR = 'button, input, select, a[href], [tabindex]';
+
+  if (TV_MODE) {
+    document.body.classList.add('tv-mode');
+    document.documentElement.classList.add('tv-mode');
+  }
+
+  /** Traduce la tecla del control (webOS, Tizen, Android TV…) a una acción. */
+  function tvKeyName(e) {
+    const k = e.key || '';
+    const code = e.keyCode || e.which || 0;
+    if (k === 'ArrowLeft' || k === 'Left' || code === 37) return 'left';
+    if (k === 'ArrowRight' || k === 'Right' || code === 39) return 'right';
+    if (k === 'ArrowUp' || k === 'Up' || code === 38) return 'up';
+    if (k === 'ArrowDown' || k === 'Down' || code === 40) return 'down';
+    if (k === 'Enter' || k === 'Select' || k === 'Accept' || code === 13) return 'ok';
+    if (k === ' ' || k === 'Spacebar' || k === 'Space' || code === 32) return 'space';
+    if (k === 'Escape' || k === 'Esc' || k === 'GoBack' || k === 'BrowserBack' || k === 'Back' ||
+      code === 27 || code === 461 || code === 10009 || code === 4) return 'back';
+    if (k === 'Backspace' || code === 8) return 'backspace';
+    if (!k || k === 'Unidentified' || k === 'Process') {
+      // Teclas D-pad de Android TV (19–23) y Atrás (4) cuando el navegador no
+      // traduce el nombre de la tecla.
+      if (code === 21) return 'left';
+      if (code === 22) return 'right';
+      if (code === 19) return 'up';
+      if (code === 20) return 'down';
+      if (code === 23) return 'ok';
+    }
+    return null;
+  }
+
+  function tvIsTextEntry(node) {
+    if (!node) return false;
+    if (node.isContentEditable) return true;
+    const tag = node.tagName;
+    if (tag === 'TEXTAREA') return true;
+    if (tag !== 'INPUT') return false;
+    const t = String(node.type || 'text').toLowerCase();
+    return t !== 'range' && t !== 'button' && t !== 'submit' && t !== 'checkbox' && t !== 'radio';
+  }
+
+  /**
+   * Zona navegable actual: la portada, el panel de música abierto, el mezclador
+   * o la pantalla principal. Así el control no se pierde detrás de un panel.
+   */
+  function tvScopeRoot() {
+    if (gateIsOpen()) return el.audioGate;
+    if (music.big) return el.musicDock;
+    if (!el.musicDock.hidden && music.mode === 'full') return el.musicDock;
+    if (!el.mixerDock.hidden) return el.mixerDock;
+    return document;
+  }
+
+  function tvFocusables(root) {
+    const scope = root || tvScopeRoot();
+    const nodes = scope.querySelectorAll(TV_NAV_SELECTOR);
+    const gateOpen = gateIsOpen();
+    const out = [];
+    for (let i = 0; i < nodes.length; i += 1) {
+      const n = nodes[i];
+      if (n.disabled) continue;
+      if (n.tabIndex < 0) continue;
+      if (n.getAttribute('aria-hidden') === 'true') continue;
+      if (n.closest('[hidden]')) continue;
+      // La portada se desvanece con transition:visibility; mientras tanto sus
+      // botones no deben ser navegables ni robar el foco.
+      if (gateOpen) {
+        if (n !== el.gateBtn) continue;
+      } else if (el.audioGate.contains(n)) {
+        continue;
+      }
+      const r = n.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      const cs = window.getComputedStyle(n);
+      if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function tvScrollTo(node) {
+    try {
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch (_) {
+      try { node.scrollIntoView(false); } catch (_) { /* ignorar */ }
+    }
+  }
+
+  function tvFocusNode(node) {
+    if (!node) return false;
+    try {
+      node.focus({ preventScroll: true });
+    } catch (_) {
+      try { node.focus(); } catch (_) { return false; }
+    }
+    tvScrollTo(node);
+    // El panel de música crece después de enfocar (iframe de YouTube,
+    // miniaturas): si el foco sigue ahí, lo volvemos a dejar a la vista.
+    setTimeout(() => { if (document.activeElement === node) tvScrollTo(node); }, 180);
+    setTimeout(() => { if (document.activeElement === node) tvScrollTo(node); }, 700);
+    return document.activeElement === node;
+  }
+
+  /** Primer control útil según el contexto (portada, música, mezclador o dock). */
+  function tvDefaultTarget() {
+    if (gateIsOpen()) return el.gateBtn;
+    const scope = tvScopeRoot();
+    if (scope !== document) {
+      const list = tvFocusables(scope);
+      if (scope === el.musicDock) {
+        if (music.big) return el.musicBigBtn || el.musicStopBtn || list[0] || null;
+        if (music.mode === 'full') {
+          const firstResult = el.musicResults.querySelector('.music-item');
+          if (firstResult) return firstResult;
+          if (el.musicQuery) return el.musicQuery;
+        }
+      }
+      if (scope === el.mixerDock) return el.mixVoice || list[0] || null;
+      return list[0] || null;
+    }
+    const activeFx = el.fxDock && el.fxDock.querySelector('.dock-item.is-active');
+    if (activeFx) return activeFx;
+    const list = tvFocusables(document);
+    return list[0] || null;
+  }
+
+  /** Si el foco se perdió (elemento oculto o cerrado), lo devuelve a un sitio visible. */
+  function tvEnsureFocus() {
+    if (!TV_MODE) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && tvFocusables().indexOf(active) !== -1) return;
+    const target = tvDefaultTarget();
+    if (target) tvFocusNode(target);
+  }
+
+  /** Navegación espacial: busca el control visible más cercano en esa dirección. */
+  function tvMoveFocus(dir) {
+    const list = tvFocusables();
+    if (!list.length) return;
+    const cur = document.activeElement;
+    if (!cur || list.indexOf(cur) === -1) {
+      const target = tvDefaultTarget();
+      if (target && target !== cur) tvFocusNode(target);
+      return;
+    }
+    const cr = cur.getBoundingClientRect();
+    const cx = cr.left + cr.width / 2;
+    const cy = cr.top + cr.height / 2;
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < list.length; i += 1) {
+      const n = list[i];
+      if (n === cur) continue;
+      const r = n.getBoundingClientRect();
+      const nx = r.left + r.width / 2;
+      const ny = r.top + r.height / 2;
+      const dx = nx - cx;
+      const dy = ny - cy;
+      let primary = 0;
+      let perp = 0;
+      let overlap = 0;
+      if (dir === 'left') {
+        primary = -dx; perp = Math.abs(dy);
+        overlap = Math.min(cr.bottom, r.bottom) - Math.max(cr.top, r.top);
+      } else if (dir === 'right') {
+        primary = dx; perp = Math.abs(dy);
+        overlap = Math.min(cr.bottom, r.bottom) - Math.max(cr.top, r.top);
+      } else if (dir === 'up') {
+        primary = -dy; perp = Math.abs(dx);
+        overlap = Math.min(cr.right, r.right) - Math.max(cr.left, r.left);
+      } else {
+        primary = dy; perp = Math.abs(dx);
+        overlap = Math.min(cr.right, r.right) - Math.max(cr.left, r.left);
+      }
+      if (primary < 4) continue;
+      // Si se solapan en el eje perpendicular (misma fila/columna) es el
+      // candidato natural; si no, penalizamos la desviación lateral.
+      const perpGap = overlap > 0 ? 0 : perp;
+      const score = primary + perpGap * 2.2 + (overlap > 0 ? perp * 0.2 : 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = n;
+      }
+    }
+    if (best) tvFocusNode(best);
+  }
+
+  function tvAdjustRange(input, delta) {
+    const min = Number(input.min === '' ? 0 : input.min);
+    const max = Number(input.max === '' ? 100 : input.max);
+    const step = Number(input.step) || 1;
+    const cur = Number(input.value) || 0;
+    const next = Math.min(max, Math.max(min, cur + delta * step * 5));
+    if (next === cur) return;
+    input.value = String(next);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function tvCycleSelect(select, dir) {
+    const opts = Array.from(select.options).filter((o) => !o.disabled);
+    if (!opts.length) return;
+    let idx = opts.findIndex((o) => o.index === select.selectedIndex);
+    if (idx < 0) idx = 0;
+    const next = opts[(idx + dir + opts.length) % opts.length];
+    select.selectedIndex = next.index;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  /** Atrás: cierra el panel o capa superior y devuelve el foco. */
+  function tvHandleBack() {
+    if (gateIsOpen()) return false;
+    const active = document.activeElement;
+    const inMusic = !!(active && el.musicDock.contains(active));
+    const inMixer = !!(active && el.mixerDock.contains(active));
+
+    if (music.big) {
+      toggleMusicBig();
+      tvFocusNode(el.musicBigBtn || el.musicStopBtn);
+      return true;
+    }
+    if (!el.mixerDock.hidden && (inMixer || el.musicDock.hidden || music.mode !== 'full')) {
+      setMixerOpen(false);
+      return true;
+    }
+    if (!el.musicDock.hidden && music.mode === 'full') {
+      closeMusicDock();
+      return true;
+    }
+    if (!el.musicDock.hidden && inMusic) {
+      tvFocusNode(el.musicBtn);
+      return true;
+    }
+    if (!el.mixerDock.hidden) {
+      setMixerOpen(false);
+      return true;
+    }
+    return false;
+  }
+
+  /** Al abrir/cerrar/minimizar el modo música, reubica el foco en TV. */
+  function tvOnMusicModeChange(prev, mode) {
+    if (!TV_MODE || prev === mode) return;
+    const active = document.activeElement;
+    const wasInside = !!(active && el.musicDock.contains(active));
+    if (mode === 'off') {
+      if (wasInside || prev === 'full' || prev === 'mini') tvFocusNode(el.musicBtn);
+      return;
+    }
+    if (mode === 'full') {
+      const list = tvFocusables();
+      if (list.indexOf(document.activeElement) === -1) {
+        const target = tvDefaultTarget();
+        if (target) tvFocusNode(target);
+      }
+      return;
+    }
+    if (mode === 'mini') {
+      const list = tvFocusables();
+      if (wasInside && list.indexOf(document.activeElement) === -1) tvFocusNode(el.musicBtn);
+    }
+  }
+
+  function tvHandleKey(e) {
+    const key = tvKeyName(e);
+    if (!key) return;
+    const target = document.activeElement && document.activeElement !== document.body
+      ? document.activeElement : null;
+    const textEntry = tvIsTextEntry(target);
+    const isRange = !!target && target.tagName === 'INPUT' && String(target.type).toLowerCase() === 'range';
+    const isSelect = !!target && target.tagName === 'SELECT';
+
+    if (gateIsOpen()) {
+      if (key === 'ok' || key === 'space') {
+        e.preventDefault();
+        if (!el.gateBtn.disabled) el.gateBtn.click();
+      }
+      return;
+    }
+
+    if (key === 'left' || key === 'right' || key === 'up' || key === 'down') {
+      if (textEntry) {
+        // Izquierda/derecha mueven el cursor dentro del texto; arriba/abajo salen.
+        if (key === 'left' || key === 'right') return;
+        e.preventDefault();
+        tvMoveFocus(key);
+        return;
+      }
+      if (isRange) {
+        if (key === 'left' || key === 'right') {
+          e.preventDefault();
+          tvAdjustRange(target, key === 'right' ? 1 : -1);
+          return;
+        }
+        e.preventDefault();
+        tvMoveFocus(key);
+        return;
+      }
+      if (isSelect) {
+        if (key === 'left' || key === 'right') {
+          e.preventDefault();
+          tvCycleSelect(target, key === 'right' ? 1 : -1);
+          return;
+        }
+        e.preventDefault();
+        tvMoveFocus(key);
+        return;
+      }
+      e.preventDefault();
+      tvMoveFocus(key);
+      return;
+    }
+
+    if (key === 'ok' || key === 'space') {
+      if (textEntry) {
+        // OK en el buscador lanza la búsqueda; en el resto, comportamiento nativo.
+        if (key === 'ok' && target === el.musicQuery) {
+          e.preventDefault();
+          if (el.musicSearchBtn && !el.musicSearchBtn.disabled) el.musicSearchBtn.click();
+        }
+        return;
+      }
+      if (isRange) return;
+      if (isSelect) {
+        e.preventDefault();
+        tvCycleSelect(target, 1);
+        return;
+      }
+      e.preventDefault();
+      if (target && typeof target.click === 'function') {
+        target.click();
+      } else {
+        const def = tvDefaultTarget();
+        if (def) tvFocusNode(def);
+      }
+      return;
+    }
+
+    if (key === 'back' || (key === 'backspace' && !textEntry)) {
+      if (tvHandleBack()) e.preventDefault();
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Atajos de teclado y eventos globales
   // -------------------------------------------------------------------------
   function gateIsOpen() {
@@ -1347,6 +1740,9 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+    // En modo TV el control remoto manda: flechas mueven el foco, OK activa
+    // y Atrás cierra. Los atajos de teclado quedan para Mac/PC.
+    if (TV_MODE) { tvHandleKey(e); return; }
     const target = e.target;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' ||
       target.tagName === 'SELECT' || target.isContentEditable)) return;
@@ -1507,6 +1903,12 @@
       get mixerOpen() { return el.mixerDock ? !el.mixerDock.hidden : false; },
       get wsConnected() { return wsConnected; },
       get localMuted() { return localMuted; },
+      get tvMode() { return TV_MODE; },
+      get focusId() {
+        const a = document.activeElement;
+        if (!a || a === document.body) return null;
+        return a.id || a.dataset.effect || a.className || a.tagName;
+      },
     };
   }
 
