@@ -9,6 +9,16 @@ import {
 
 const OPEN = 1; // WebSocket.OPEN
 
+// Acciones que puede enviar la pestaña "Control remoto" del celular.
+const TV_CTL_ACTIONS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'music', 'mixer', 'type', 'search']);
+function sanitizeCtlText(value) {
+  return String(value == null ? '' : value)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
 export class Room {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -189,6 +199,8 @@ export class Room {
       // Modo nube: el celular agrupa 4 bloques (512 muestras ≈ 21 ms) por
       // mensaje WebSocket. Reduce 4x la cuota del Durable Object y la sobrecarga.
       batchBlocks: 4,
+      // Marca de soporte del control remoto (la usa la pestaña del celular).
+      ctl: true,
     });
     this.broadcastPresence();
 
@@ -346,6 +358,20 @@ export class Room {
         }
         this.persistState();
         this.broadcastState();
+        break;
+      }
+      case 'tvctl': {
+        // La pestaña "Control remoto" del celular mueve el foco o escribe en la pantalla.
+        if (client.role !== 'remote') return;
+        const action = String(msg.action || '');
+        if (!TV_CTL_ACTIONS.has(action)) return;
+        const payload = { type: 'tvctl', action, from: client.id, fromName: client.name };
+        if (action === 'type' || action === 'search') {
+          const text = sanitizeCtlText(msg.text);
+          if (!text) return;
+          payload.text = text;
+        }
+        this.broadcastToRole('host', payload);
         break;
       }
       case 'ping': {

@@ -31,7 +31,9 @@ Todo funciona en tu **red Wi-Fi local**. No hace falta internet ni crear cuentas
 - **Node.js 18 o superior** y `npm`.
 - **OpenSSL** (macOS ya lo incluye; se usa una sola vez para crear el certificado local).
 - Un **navegador moderno** en la pantalla: Chrome, Edge, Safari o Firefox actualizados (se necesita AudioWorklet).
-- Un **celular** (iPhone o Android) con un navegador actualizado.
+- Un **celular** (iPhone o Android) con un navegador actualizado. En Android funciona con Chrome, Edge, Firefox o Samsung Internet: la app captura el micrófono con `getUserMedia` + AudioWorklet (y si el navegador no soporta AudioWorklet, usa un respaldo con `ScriptProcessor` y remuestreo a 24 kHz).
+  - Si abres el enlace desde el navegador integrado de WhatsApp, Instagram o Facebook, pulsa **«Abrir en Chrome»**: esos navegadores internos suelen bloquear el micrófono.
+  - Debe ser una dirección **HTTPS** (la del servidor local `https://…:3443/m` o la de Cloudflare) y hay que aceptar el permiso de micrófono.
 - La Mac y el celular conectados a **la misma red Wi-Fi** (evita redes de invitados o redes con "aislamiento de clientes").
 
 ---
@@ -188,6 +190,25 @@ El foco se marca con un anillo blanco y un halo de color para verlo desde el sof
 
 > Algunos televisores antiguos no soportan AudioWorklet o el audio en segundo plano. Si la pantalla no activa el audio o no aparecen los efectos, usa AirPlay o HDMI desde la Mac.
 
+### Control remoto desde el celular
+
+La página del celular (`/m`) tiene dos pestañas: **🎤 Micrófono** y **🎮 Control remoto**. La pestaña de control funciona **sin activar el micrófono** y sirve para manejar la pantalla (la TV en `/tv`, la Mac o cualquier pantalla abierta) como si fuera un control remoto:
+
+| Control en el celular | Acción en la pantalla |
+| --- | --- |
+| `▲` `▼` `◀` `▶` | Mover el foco entre botones, efectos, resultados y controles |
+| `OK` | Seleccionar o activar |
+| `↩ Atrás` | Cerrar el panel abierto (música, mezclador, modo grande) o volver |
+| `🎵 Música` | Abrir el buscador de canciones de YouTube |
+| `🎚️ Mezclador` | Abrir el mezclador de voz y pista |
+| Campo de texto + **Escribir en la TV** | Rellena el campo que esté activo (o abre el buscador de música con ese texto) y pulsa `OK` para buscar |
+| Campo de texto + **🔎 Buscar música** | Abre el modo música, escribe el texto y busca directamente en YouTube; deja el foco en el primer resultado |
+
+- El estado se muestra arriba: **Pantalla conectada**, *esperando a que abras VozTV en la TV/Mac* o *reconectando*. Si abres la pantalla después, el control se enlaza solo.
+- En los botones del D-pad, las flechas `◀` `▶` sobre el mezclador o un deslizador suben y bajan el valor, igual que con el control físico.
+- Si la TV muestra la portada **«Activar audio»**, los navegadores exigen un toque real en la pantalla: pulsa **OK** una vez con el control físico de la TV (o toca la pantalla). Después ya puedes moverte y escribir desde el celular.
+- El texto enviado se limpia (máximo 120 caracteres) y el servidor solo lo retransmite a las pantallas conectadas; cualquier celular de la sala puede usarlo, igual que los efectos.
+
 ---
 
 ## En la nube: Cloudflare Workers (opcional)
@@ -205,6 +226,8 @@ npm run cf:dev         # prueba local con el runtime de Cloudflare en http://loc
 ```
 
 > `wrangler` necesita **Node 22 o superior** (el servidor local funciona con Node 18). En la Mac con Homebrew: `PATH="/opt/homebrew/bin:$PATH" npm run cf:deploy`.
+>
+> La sala es un Durable Object con WebSockets abiertos casi siempre. `wrangler.jsonc` fija `code_update_strategy: immediate` para que cada `wrangler deploy` aplique el código nuevo enseguida; sin eso, Cloudflare puede mantener el código anterior hasta 5 minutos mientras el objeto sigue activo.
 
 **Importante sobre latencia y cuotas:**
 
@@ -270,6 +293,10 @@ Estás en `http://` o el certificado no se aceptó. Escanea el QR de nuevo y ace
 ### Aviso de certificado en el celular
 
 Es un certificado local autofirmado, no un error de la app. Acepta una vez por red. Si la IP de la Mac cambia, el aviso puede reaparecer.
+
+### ¿Funciona un celular Android como micrófono?
+
+Sí. En Android, abre `https://<tu-servidor>/m` en **Chrome** (o Edge/Firefox/Samsung Internet), pulsa **Activar micrófono** y acepta el permiso. La app usa `AudioWorklet` para capturar y enviar bloques de ~5,3 ms; si el navegador no lo soporta, recurre automáticamente a `ScriptProcessor` con remuestreo a 24 kHz. Lo único que suele fallar es abrir el enlace dentro de WhatsApp/Instagram/Facebook (su navegador interno bloquea el micrófono): usa el menú **«Abrir en Chrome»**. La pestaña **Control remoto** también funciona en Android sin dar permiso de micrófono.
 
 ### El micrófono no funciona aunque todo esté conectado
 

@@ -203,6 +203,16 @@ const FX_KEYS = [
   'robotRate', 'chorusRate', 'trapSpeed',
 ];
 
+// Acciones que puede enviar la pestaña "Control remoto" del celular.
+const TV_CTL_ACTIONS = new Set(['up', 'down', 'left', 'right', 'ok', 'back', 'music', 'mixer', 'type', 'search']);
+function sanitizeCtlText(value) {
+  return String(value == null ? '' : value)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120);
+}
+
 function fxDefaults(state) {
   const out = {};
   for (const k of FX_KEYS) out[k] = state[k];
@@ -775,6 +785,20 @@ function attachWebSocket(server) {
             broadcastPresence();
           }
           broadcastState();
+          break;
+        }
+        case 'tvctl': {
+          // La pestaña "Control remoto" del celular mueve el foco o escribe en la pantalla.
+          if (client.role !== 'remote') return;
+          const action = String(msg.action || '');
+          if (!TV_CTL_ACTIONS.has(action)) return;
+          const payload = { type: 'tvctl', action, from: client.id, fromName: client.name };
+          if (action === 'type' || action === 'search') {
+            const text = sanitizeCtlText(msg.text);
+            if (!text) return;
+            payload.text = text;
+          }
+          broadcastToRole('host', payload);
           break;
         }
         case 'ping': {

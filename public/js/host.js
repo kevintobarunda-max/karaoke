@@ -321,6 +321,11 @@
         break;
       }
 
+      case 'tvctl': {
+        handleTvCtl(msg);
+        break;
+      }
+
       case 'pong':
       default:
         break;
@@ -414,8 +419,8 @@
     if (el.mixBtn) el.mixBtn.setAttribute('aria-pressed', open ? 'true' : 'false');
     if (open) {
       syncMixerUi();
-      // Si el modo música (full/big) tiene el foco, no se lo robamos.
-      if (TV_MODE && !music.big && (el.musicDock.hidden || music.mode !== 'full')) {
+      // Si el modo música (full/big) o la portada tienen el foco, no se lo robamos.
+      if (TV_MODE && !gateIsOpen() && !music.big && (el.musicDock.hidden || music.mode !== 'full')) {
         tvFocusNode(el.mixVoice || el.mixTrack || el.mixerCloseBtn);
       }
     } else if (TV_MODE && wasInside) {
@@ -534,13 +539,13 @@
       el.musicStatus.textContent = (data.items && data.items.length)
         ? (TV_MODE ? 'Elige una canción con OK.' : 'Toca una canción para reproducirla.')
         : 'Sin resultados. Prueba con otro nombre.';
-      if (TV_MODE) {
+      if (TV_MODE && !gateIsOpen()) {
         const first = el.musicResults.querySelector('.music-item');
         tvFocusNode(first || el.musicQuery);
       }
     } catch (_) {
       el.musicStatus.textContent = 'No se pudo buscar en YouTube. ¿Tiene internet la pantalla?';
-      if (TV_MODE) tvFocusNode(el.musicQuery);
+      if (TV_MODE && !gateIsOpen()) tvFocusNode(el.musicQuery);
     } finally {
       music.searching = false;
       el.musicSearchBtn.disabled = false;
@@ -1388,6 +1393,11 @@
       || (/Android/i.test(tvUa) && !/Mobile/i.test(tvUa))
     ));
   const TV_NAV_SELECTOR = 'button, input, select, a[href], [tabindex]';
+  // Acciones que envía la pestaña "Control remoto" del celular.
+  const TV_REMOTE_KEYS = {
+    up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+    ok: 'Enter', back: 'Escape',
+  };
 
   if (TV_MODE) {
     document.body.classList.add('tv-mode');
@@ -1729,6 +1739,114 @@
     if (key === 'back' || (key === 'backspace' && !textEntry)) {
       if (tvHandleBack()) e.preventDefault();
     }
+  }
+
+  // -------------------------------------------------------------------------
+  // Control remoto desde el celular (pestaña "Control remoto")
+  // -------------------------------------------------------------------------
+  function tvRemoteText(value) {
+    return String(value == null ? '' : value).replace(/\s+/g, ' ').trim().slice(0, 120);
+  }
+
+  /** Flechas, OK y Atrás enviados desde el celular: misma lógica que el control de TV. */
+  function tvRemoteKey(action) {
+    const key = TV_REMOTE_KEYS[action];
+    if (!key) return false;
+    const list = tvFocusables();
+    if (action !== 'back' && list.length && list.indexOf(document.activeElement) === -1) {
+      const def = tvDefaultTarget();
+      if (def) tvFocusNode(def);
+      if (action !== 'ok') return true;
+    }
+    tvHandleKey({ key, code: key, preventDefault() {} });
+    return true;
+  }
+
+  /** Rellena el campo de texto activo o abre el buscador de música con el texto. */
+  function tvRemoteType(text) {
+    const value = tvRemoteText(text);
+    if (!value) return false;
+    let target = document.activeElement;
+    const usable = tvIsTextEntry(target) && !target.disabled && !target.readOnly;
+    if (!usable) {
+      if (!el.mixerDock.hidden) setMixerOpen(false);
+      if (music.big) {
+        music.big = false;
+        el.musicDock.dataset.big = 'false';
+      }
+      if (el.musicDock.hidden || music.mode !== 'full') setMusicMode('full');
+      target = el.musicQuery;
+      if (!gateIsOpen()) tvFocusNode(target);
+    }
+    if (!target) return false;
+    if (target.isContentEditable) {
+      target.textContent = value;
+    } else {
+      target.value = value;
+      try { target.setSelectionRange(value.length, value.length); } catch (_) { /* ignorar */ }
+    }
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
+  /** Abre el modo música, escribe la búsqueda y la lanza en YouTube. */
+  async function tvRemoteSearch(text) {
+    const q = tvRemoteText(text);
+    if (!q) return false;
+    if (!el.mixerDock.hidden) setMixerOpen(false);
+    if (music.big) {
+      music.big = false;
+      el.musicDock.dataset.big = 'false';
+    }
+    if (el.musicDock.hidden || music.mode !== 'full') setMusicMode('full');
+    el.musicQuery.value = q;
+    el.musicQuery.dispatchEvent(new Event('input', { bubbles: true }));
+    if (!gateIsOpen()) tvFocusNode(el.musicQuery);
+    await musicDoSearch(q);
+    if (!gateIsOpen()) {
+      const first = el.musicResults.querySelector('.music-item');
+      tvFocusNode(first || el.musicQuery);
+    }
+    return true;
+  }
+
+  /** Atajo Música: abre el panel (o la lista) y enfoca lo primero útil. */
+  function tvRemoteMusic() {
+    if (!el.mixerDock.hidden) setMixerOpen(false);
+    if (music.big) {
+      music.big = false;
+      el.musicDock.dataset.big = 'false';
+    }
+    if (el.musicDock.hidden || music.mode !== 'full') setMusicMode('full');
+    if (!gateIsOpen()) {
+      const first = el.musicResults.querySelector('.music-item');
+      const target = music.playing
+        ? (el.musicBigBtn || el.musicStopBtn)
+        : (first || el.musicQuery);
+      tvFocusNode(target);
+    }
+  }
+
+  /** Atajo Mezclador: lo abre y enfoca Voz (minimiza música si estaba abierta). */
+  function tvRemoteMixer() {
+    if (!el.musicDock.hidden && music.mode === 'full') {
+      if (music.big) {
+        music.big = false;
+        el.musicDock.dataset.big = 'false';
+      }
+      setMusicMode(music.playing ? 'mini' : 'off');
+    }
+    if (el.mixerDock.hidden) setMixerOpen(true);
+    if (!gateIsOpen()) tvFocusNode(el.mixVoice || el.mixTrack || el.mixerCloseBtn);
+  }
+
+  function handleTvCtl(msg) {
+    const action = String(msg.action || '');
+    if (action === 'type') { tvRemoteType(msg.text); return; }
+    if (action === 'search') { tvRemoteSearch(msg.text).catch(() => {}); return; }
+    if (action === 'music') { tvRemoteMusic(); return; }
+    if (action === 'mixer') { tvRemoteMixer(); return; }
+    if (TV_REMOTE_KEYS[action]) tvRemoteKey(action);
   }
 
   // -------------------------------------------------------------------------

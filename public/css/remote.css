@@ -103,8 +103,45 @@ button { touch-action: manipulation; }
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
   animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* ---------- Pestañas: Micrófono / Control remoto ---------- */
+.rm-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 5px;
+  margin-bottom: 16px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  animation: rise 0.45s 0.02s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.rm-tab {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px; font-weight: 750;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: color 0.2s, background 0.2s, border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+  -webkit-tap-highlight-color: transparent;
+}
+.rm-tab-ico { font-size: 15px; line-height: 1; }
+.rm-tab:active { transform: scale(0.98); }
+.rm-tab.is-active {
+  color: #fff;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.07));
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .rm-brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .brand-mark {
@@ -438,7 +475,8 @@ button { touch-action: manipulation; }
 }
 .btn-primary:active { transform: scale(0.98); filter: brightness(0.96); }
 .btn-primary:disabled, .btn-primary.is-disabled { opacity: 0.5; filter: saturate(0.55); box-shadow: none; cursor: default; }
-.btn-primary:focus-visible, .btn-ghost:focus-visible, .fx-tile:focus-visible, .mic-orb:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.btn-primary:focus-visible, .btn-ghost:focus-visible, .fx-tile:focus-visible, .mic-orb:focus-visible,
+.rm-tab:focus-visible, .rc-arrow:focus-visible, .rc-ok:focus-visible, .rc-text:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
 .btn-ghost {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   width: 100%; min-height: 46px;
@@ -705,6 +743,115 @@ select.select option { background: #17112b; color: #fff; }
 .more-settings[open] .chev { transform: rotate(180deg); }
 .more-body { display: grid; gap: 15px; padding: 2px 17px 17px; }
 
+/* ---------- Pestaña Control remoto ---------- */
+.rm-rc { display: grid; gap: 12px; animation: rise 0.4s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.rc-card { padding: 17px 17px 18px; }
+.rc-card h2 {
+  margin: 4px 0 0;
+  font-family: var(--font-display);
+  font-size: 18px; font-weight: 850;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
+}
+.rc-status {
+  display: flex; align-items: center; gap: 8px;
+  margin: 12px 0 10px;
+  font-size: 12.5px; font-weight: 650;
+  color: rgba(255, 255, 255, 0.84);
+}
+.rc-status .rc-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex: none;
+  background: #fbbf24;
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.16);
+}
+.rc-status[data-state="online"] .rc-dot {
+  background: #4ade80;
+  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.16), 0 0 10px rgba(74, 222, 128, 0.6);
+}
+.rc-status[data-state="offline"] .rc-dot {
+  background: #fb7185;
+  box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.16);
+}
+.rc-card .hint {
+  margin: 0;
+  font-size: 11.5px; line-height: 1.55;
+  color: rgba(236, 229, 255, 0.45);
+}
+.rc-type-form + .hint { margin-top: 10px; }
+.rc-card .hint strong { color: rgba(255, 255, 255, 0.82); font-weight: 750; }
+.rc-card .section-head { margin: 0 0 12px; }
+
+.rc-pad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(3, 56px);
+  grid-template-areas:
+    ". up ."
+    "left ok right"
+    ". down .";
+  gap: 9px;
+  max-width: 276px;
+  margin: 2px auto 14px;
+}
+.rc-arrow, .rc-ok {
+  display: grid; place-items: center;
+  width: 100%; height: 100%;
+  padding: 0;
+  border-radius: 18px;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.12s ease, background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.rc-arrow {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+  font-size: 19px; font-weight: 700;
+}
+.rc-arrow:active { transform: scale(0.93); background: rgba(255, 255, 255, 0.16); }
+.rc-ok {
+  border: 0;
+  background: linear-gradient(135deg, var(--g1), var(--g2));
+  color: #0d0918;
+  font-family: var(--font-display);
+  font-size: 17px; font-weight: 850;
+  letter-spacing: 0.02em;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+.rc-ok:active { transform: scale(0.94); filter: brightness(0.96); }
+.rc-up { grid-area: up; }
+.rc-down { grid-area: down; }
+.rc-left { grid-area: left; }
+.rc-right { grid-area: right; }
+.rc-ok { grid-area: ok; }
+
+.rc-two { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.rc-two + .rc-two { margin-top: 9px; }
+.rc-two .btn-ghost { min-height: 48px; padding: 10px 8px; font-size: 12.5px; line-height: 1.2; }
+.rc-two .rc-wide { grid-column: 1 / -1; }
+
+.rc-type-form { margin-top: 12px; }
+.rc-text {
+  display: block;
+  width: 100%; height: 52px;
+  padding: 0 15px;
+  margin-bottom: 10px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.065);
+  color: #fff;
+  font-size: 16px;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.rc-text::placeholder { color: rgba(236, 229, 255, 0.36); }
+.rc-text:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.09); }
+.rc-type-form .rc-two { margin-top: 0; }
+.rc-search-btn { height: 48px; padding: 0 8px; border-radius: 14px; font-size: 13.5px; }
+
 .rm-foot {
   margin-top: 18px;
   text-align: center;
@@ -815,6 +962,10 @@ select.select option { background: #17112b; color: #fff; }
   .level-readout { width: 42px; font-size: 9px; }
   .fx-params { padding: 15px; }
   .params-chip { display: none; }
+  .rm-tab { font-size: 12px; gap: 5px; padding: 8px 6px; }
+  .rc-pad { max-width: 240px; grid-template-rows: repeat(3, 50px); gap: 7px; }
+  .rc-card { padding: 15px; }
+  .rc-type-form .rc-two { grid-template-columns: 1fr; }
 }
 @media (max-height: 640px) and (orientation: landscape) {
   .rm-app { max-width: 720px; }

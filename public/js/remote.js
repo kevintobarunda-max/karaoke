@@ -70,6 +70,12 @@
     footMode: $('footMode'), modeChip: $('modeChip'),
     overlay: $('takeoverOverlay'), reclaimBtn: $('reclaimBtn'), dismissOverlayBtn: $('dismissOverlayBtn'),
     toast: $('toast'),
+    tabMicBtn: $('tabMicBtn'), tabControlBtn: $('tabControlBtn'),
+    panelMic: $('panelMic'), panelControl: $('panelControl'),
+    rcStatus: $('rcStatus'), rcStatusText: $('rcStatusText'),
+    rcText: $('rcText'), rcTypeForm: $('rcTypeForm'),
+    rcTypeBtn: $('rcTypeBtn'), rcSearchBtn: $('rcSearchBtn'),
+    brandSub: $('brandSub'),
   };
 
   // -------------------------------------------------------------------------
@@ -99,6 +105,7 @@
   let renderedEffect = null;
   let activeParam = null;
   let activeParamTimer = null;
+  let activeTab = 'mic';
 
   const audio = {
     ctx: null, stream: null, source: null, node: null, sink: null, track: null,
@@ -155,7 +162,13 @@
   }
 
   function buzz(ms) {
-    try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch (_) { /* sin vibración */ }
+    try {
+      if (!navigator.vibrate) return;
+      // En Android, vibrate solo se permite tras un toque real del usuario;
+      // si la página aún no tuvo interacción, ni siquiera lo intentamos.
+      if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+      navigator.vibrate(ms || 8);
+    } catch (_) { /* sin vibración */ }
   }
 
   function wsOpen() {
@@ -373,6 +386,53 @@
   function sendPatch(patch) {
     if (!wsOpen()) { toast('Sin conexión con la pantalla. Reintentando…'); return false; }
     return sendJson({ type: 'state', patch });
+  }
+
+  // -------------------------------------------------------------------------
+  // Pestaña "Control remoto": flechas, OK, Atrás, atajos y teclado
+  // -------------------------------------------------------------------------
+  function sendControl(action, text) {
+    if (!wsOpen()) { toast('Sin conexión con la pantalla. Reintentando…'); return false; }
+    if (!hostOnline) { toast('Abre VozTV en la TV o la Mac. La pantalla no está conectada.'); return false; }
+    const msg = { type: 'tvctl', action };
+    if (text !== undefined) msg.text = text;
+    const ok = sendJson(msg);
+    if (ok) buzz(action === 'ok' ? 9 : 5);
+    else toast('No se pudo enviar el control. Reintentando…');
+    return ok;
+  }
+
+  function setTab(name) {
+    activeTab = name === 'control' ? 'control' : 'mic';
+    const isControl = activeTab === 'control';
+    if (el.panelMic && el.panelControl) {
+      el.panelMic.hidden = isControl;
+      el.panelControl.hidden = !isControl;
+      el.tabMicBtn.classList.toggle('is-active', !isControl);
+      el.tabControlBtn.classList.toggle('is-active', isControl);
+      el.tabMicBtn.setAttribute('aria-selected', isControl ? 'false' : 'true');
+      el.tabControlBtn.setAttribute('aria-selected', isControl ? 'true' : 'false');
+      el.tabMicBtn.tabIndex = isControl ? -1 : 0;
+      el.tabControlBtn.tabIndex = isControl ? 0 : -1;
+    }
+    if (el.brandSub) el.brandSub.textContent = isControl ? 'CONTROL REMOTO' : 'MICRÓFONO';
+    if (!isControl) requestAnimationFrame(resizeCanvas);
+    window.scrollTo(0, 0);
+  }
+
+  function updateRcUi() {
+    if (!el.rcStatus || !el.rcStatusText) return;
+    let stateName = 'online';
+    let text = 'Pantalla conectada. Usa las flechas o escribe abajo.';
+    if (!wsConnected) {
+      stateName = 'offline';
+      text = 'Reconectando con la pantalla…';
+    } else if (!hostOnline) {
+      stateName = 'waiting';
+      text = 'Abre VozTV en la TV o la Mac. Este control se conectará solo.';
+    }
+    el.rcStatus.dataset.state = stateName;
+    el.rcStatusText.textContent = text;
   }
 
   // -------------------------------------------------------------------------
@@ -1090,6 +1150,49 @@
     buzz(6);
   });
 
+  // Pestañas Micrófono / Control remoto
+  if (el.tabMicBtn) el.tabMicBtn.addEventListener('click', () => setTab('mic'));
+  if (el.tabControlBtn) el.tabControlBtn.addEventListener('click', () => setTab('control'));
+  [el.tabMicBtn, el.tabControlBtn].forEach((tab) => {
+    if (!tab) return;
+    tab.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      const next = activeTab === 'mic' ? 'control' : 'mic';
+      setTab(next);
+      (next === 'mic' ? el.tabMicBtn : el.tabControlBtn).focus();
+    });
+  });
+
+  // Botones del control remoto (flechas, OK, Atrás, Música, Mezclador)
+  if (el.panelControl) {
+    el.panelControl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rc]');
+      if (!btn || !el.panelControl.contains(btn)) return;
+      sendControl(btn.dataset.rc);
+    });
+  }
+
+  // Teclado: "Buscar música" envía búsqueda; "Escribir en la TV" rellena el campo.
+  if (el.rcTypeForm) {
+    el.rcTypeForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = String(el.rcText.value || '').trim();
+      if (!text) { toast('Escribe primero una canción o artista.'); el.rcText.focus(); return; }
+      if (sendControl('search', text)) {
+        toast(`Buscando «${text}» en la pantalla…`, 1900);
+        el.rcText.blur();
+      }
+    });
+  }
+  if (el.rcTypeBtn) {
+    el.rcTypeBtn.addEventListener('click', () => {
+      const text = String(el.rcText.value || '').trim();
+      if (!text) { toast('Escribe el texto que quieres pasar a la pantalla.'); el.rcText.focus(); return; }
+      if (sendControl('type', text)) toast('Texto enviado a la pantalla', 1700);
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Overlay
   // -------------------------------------------------------------------------
@@ -1117,6 +1220,7 @@
     } else {
       setConnUi('online', 'Conectado');
     }
+    updateRcUi();
   }
 
   function updateUi() {
@@ -1352,6 +1456,10 @@
       get multiMic() { return state.multiMic; },
       get liveState() { return el.liveBadge.dataset.state; },
       get liveText() { return el.liveText.textContent; },
+      get hostOnline() { return hostOnline; },
+      get wsConnected() { return wsConnected; },
+      get usingWorklet() { return audio.usingWorklet; },
+      get activeTab() { return activeTab; },
     };
   }
 
