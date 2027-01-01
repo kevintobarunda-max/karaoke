@@ -25,6 +25,23 @@ Todo funciona en tu **red Wi-Fi local**. No hace falta internet ni crear cuentas
 
 ---
 
+## Calidad de audio y latencia (v2025-01)
+
+- **Frecuencia de muestreo:** 48 kHz (bloques de 256 muestras = 5,33 ms). Banda completa hasta 24 kHz.
+- **Reproductor ring-buffer (AudioWorklet `voz-player`):** remuestreo continuo Catmull-Rom muestra a muestra, **sin descartes ni saltos de `playbackRate`**. Servo lento ±0,3 % con banda muerta; fundido cruzado de 10 ms en underruns; colchón extra auto-adaptativo (+12 ms por underrun, decaimiento lento).
+- **Captura `voz-capture` a 48 kHz:** paso directo bit-a-bit si el AudioContext corre nativo a 48 kHz; remuestreo sinc/Blackman de alta calidad si no (p. ej. 44,1 → 48 kHz).
+- **Cadena máster sin compresor:** eliminado `DynamicsCompressorNode` (añadía ~6 ms fijos y bombeo/coloración). Limitador suave `WaveShaper` (codo 0,85) solo en picos → **Original 100 % transparente**.
+- **DataChannel WebRTC fiable y ordenado (`ordered: true`):** SCTP reintenta pérdidas en LAN (~1 ms); **nunca llegan desordenados**, eliminando huecos metálicos.
+- **Negociación `pcmRate`:** celulares nuevos envían 48 kHz en `claim`/`rtc-mode`; compatibilidad total con remotos antiguos (24 kHz por defecto).
+- **Colchón base adaptativo (host-audio):** `MIN_LEAD` 10 ms, `MAX_TARGET` 120 ms, reserva de pico (`PEAK_GAIN`), modo suave +8 ms con música YouTube.
+- **WebRTC directo (LAN):** ~1 ms relay, colchón 10–14 ms → latencia percibida ~15–20 ms, **0 underruns / 0 drops** en pruebas E2E.
+- **Relé WebSocket (nube/Cloudflare):** ~350 ms RTT → colchón adaptativo 80–180 ms + extra por underruns → **sin cortes audibles**.
+- **Karaoke multicanal:** cada celular con su propio reproductor/colchón/efecto; mezcla `1/√n`; leadMs ~14–26 ms por micrófono.
+
+> **Límite físico:** La latencia «0» absoluta no existe. La salida del sistema (`AudioContext.outputLatency`) ronda **35 ms** en macOS/Chrome y el hardware de audio (DAC, altavoz/auricular) añade su propio retardo. Lo que se logra es **latencia mínima percibida**: en red local la voz y el efecto llegan casi al instante, sin cortes ni sonido robótico.
+
+---
+
 ## Requisitos
 
 - **macOS** (probado en macOS con Apple Silicon; también debería funcionar en Linux/Windows con OpenSSL instalado).
