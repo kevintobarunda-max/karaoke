@@ -557,7 +557,7 @@ function micsList() {
   for (const c of clients) {
     if (c.role !== 'remote') continue;
     const on = state.multiMic ? multiIds.has(c.id) : c.id === activeRemoteId;
-    out.push({ id: c.id, name: c.name, on, muted: Boolean(c.micMuted), fx: { ...c.fx } });
+    out.push({ id: c.id, name: c.name, on, muted: Boolean(c.micMuted), pcmRate: c.pcmRate || 24000, fx: { ...c.fx } });
   }
   return out;
 }
@@ -601,7 +601,10 @@ function applyMultiMicMode(on) {
     multiIds.clear();
     activeRemoteId = keep !== undefined && keep !== null ? keep : null;
     if (activeRemoteId !== null) {
-      broadcastToRole('host', { type: 'stream', status: 'started', remoteId: activeRemoteId, name: activeName(), takeover: false });
+      broadcastToRole('host', {
+        type: 'stream', status: 'started', remoteId: activeRemoteId, name: activeName(),
+        takeover: false, pcmRate: pcmRateOfId(activeRemoteId),
+      });
     } else {
       broadcastToRole('host', { type: 'stream', status: 'stopped', reason: 'mode', name: null });
     }
@@ -613,6 +616,17 @@ function sanitizeName(value) {
   const raw = String(value || '').replace(/[^\p{L}\p{N} ._\-()]/gu, '').trim().slice(0, 32);
   if (!raw) return 'Celular';
   return raw;
+}
+
+/** Frecuencia PCM anunciada por el celular (por defecto 24 kHz, remotos antiguos). */
+function pcmRateOf(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 8000 && n <= 96000 ? Math.round(n) : 24000;
+}
+
+function pcmRateOfId(id) {
+  for (const c of clients) if (c.id === id) return c.pcmRate || 24000;
+  return 24000;
 }
 
 function attachWebSocket(server) {
@@ -635,6 +649,7 @@ function attachWebSocket(server) {
       alive: true,
       micMuted: false,   // silencio individual (modo "varios micros")
       fx: fxDefaults(state),   // efecto elegido por este celular (modo perMicFx)
+      pcmRate: role === 'remote' ? pcmRateOf(params.get('pcm')) : 24000,
     };
     clients.add(client);
 
@@ -648,7 +663,7 @@ function attachWebSocket(server) {
       activeRemoteId,
       activeName: activeName(),
       mics: micsList(),
-      sampleRate: 24000,
+      sampleRate: 48000,
       // Audio directo por WebRTC (DataChannel) entre celular y pantalla en la
       // misma red; el relé WebSocket sigue disponible como respaldo.
       rtc: true,
@@ -660,10 +675,10 @@ function attachWebSocket(server) {
     if (role === 'host') {
       if (state.multiMic) {
         for (const id of multiIds) {
-          sendTo(client, { type: 'stream', status: 'started', remoteId: id, name: nameOf(id), multi: true });
+          sendTo(client, { type: 'stream', status: 'started', remoteId: id, name: nameOf(id), multi: true, pcmRate: pcmRateOfId(id) });
         }
       } else if (activeRemoteId !== null) {
-        sendTo(client, { type: 'stream', status: 'started', remoteId: activeRemoteId, name: activeName() });
+        sendTo(client, { type: 'stream', status: 'started', remoteId: activeRemoteId, name: activeName(), pcmRate: pcmRateOfId(activeRemoteId) });
       }
     }
 
@@ -708,6 +723,7 @@ function attachWebSocket(server) {
       switch (msg.type) {
         case 'claim': {
           if (client.role !== 'remote') return;
+          if (msg.pcmRate !== undefined) client.pcmRate = pcmRateOf(msg.pcmRate);
           if (state.multiMic) {
             // Modo karaoke: el celular se suma a la mezcla sin cortar a los demás.
             client.micMuted = false;
@@ -715,7 +731,7 @@ function attachWebSocket(server) {
             multiIds.add(client.id);
             broadcastToRole('host', {
               type: 'stream', status: 'started', remoteId: client.id, name: client.name,
-              multi: true, joined,
+              multi: true, joined, pcmRate: client.pcmRate,
             });
             broadcastPresence();
             break;
@@ -732,7 +748,7 @@ function attachWebSocket(server) {
           // "takeover" solo si otro celular tenía el micrófono antes.
           broadcastToRole('host', {
             type: 'stream', status: 'started', remoteId: client.id, name: client.name,
-            takeover: Boolean(prevActive && !wasActive),
+            takeover: Boolean(prevActive && !wasActive), pcmRate: client.pcmRate,
           });
           broadcastPresence();
           break;
@@ -833,7 +849,8 @@ function attachWebSocket(server) {
         case 'rtc-mode': {
           // El celular avisa que empieza o deja de enviar audio directo.
           if (client.role !== 'remote' || typeof msg.on !== 'boolean') return;
-          broadcastToRole('host', { type: 'rtc-mode', from: client.id, on: msg.on });
+          if (msg.on && msg.pcmRate !== undefined) client.pcmRate = pcmRateOf(msg.pcmRate);
+          broadcastToRole('host', { type: 'rtc-mode', from: client.id, on: msg.on, pcmRate: client.pcmRate });
           break;
         }
         case 'ping': {

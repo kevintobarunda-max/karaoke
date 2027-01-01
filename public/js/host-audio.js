@@ -4,41 +4,36 @@
    - Cadena de efectos POR MICRÓFONO: cada celular conecta a su propia tira
      (autotune, pitch, reverb, eco, robot, coro, megáfono, teléfono,
      distorsión) y todas se mezclan en un bus común.
-   - Colchón adaptativo de baja latencia por micrófono (bloques de 5,3 ms).
+   - Reproducción con AudioWorklet («voz-player»): ring buffer y
+     remuestreo continuo, sin descartes ni saltos de playbackRate.
+   - Original sin compresor: cadena seca transparente (solo un limitador
+     suave de picos sin latencia).
    - Estado compartido: volumen de entrada/salida y silencio local.
    ========================================================================== */
 (function () {
   'use strict';
 
-  const SAMPLE_RATE = 24000;
+  // Frecuencia de salida preferida del AudioContext de la pantalla. Si el
+  // dispositivo no la admite, se usa la nativa y el worklet remuestrea.
+  const SAMPLE_RATE = 48000;
+  // Frecuencia del PCM que envían los celulares nuevos. Los remotos antiguos
+  // (sin negociación) siguen enviando 24 kHz y el motor los acepta igual.
+  const DEFAULT_PCM_RATE = 24000;
 
   // --- Colchón adaptativo de baja latencia ---
-  // En una red estable (LAN/Wi-Fi local) el colchón ronda los ~10–14 ms para
-  // que la voz se oiga casi al instante. Si llegan retardos o se vacía el
-  // buffer, se amplía poco a poco; vuelve a bajar al estabilizarse la red.
-  //  · Si el retardo se dispara (ráfaga), se descartan bloques atrasados
-  //    para no acumular latencia; si el buffer se queda corto, se recoloca.
-  //  · La velocidad de reproducción se ajusta ±3 % como máximo para seguir
-  //    la deriva de reloj entre el celular y la pantalla sin cortes.
+  // El reproductor (voz-player) mantiene un ring buffer con servo lento de
+  // velocidad (±0,3 % máximo) y banda muerta. Aquí solo calculamos el
+  // colchón base según el jitter de llegada; los underruns los absorbe el
+  // worklet ampliando su colchón extra unos milisegundos cada vez.
   const MIN_LEAD = 0.010;      // colchón mínimo (10 ms)
-  const MAX_LEAD = 0.22;       // tope duro: si se supera, se reinicia el buffer
-  const MAX_TARGET = 0.070;    // techo del colchón adaptativo (70 ms bajo estrés)
-  const LOW_WATER = 0.004;     // por debajo de esto consideramos underrun
-  const DROP_SLACK = 0.014;    // margen sobre el objetivo antes de descartar
-  const STRESS_SLACK = 0.035;  // margen extra cuando la red va justa: se absorbe
-                               // la ráfaga en vez de descartarla (menos saltos)
-  const JITTER_GAIN = 3;       // margen extra por cada segundo de jitter medido
-  const JITTER_ALPHA = 0.06;   // suavizado EWMA del retardo de llegada
-  const JITTER_CLAMP = 0.03;   // un retardo mayor se considera pico aislado
-  const BOOST_STEP = 0.006;    // colchón extra al detectar un underrun (6 ms)
-  const MAX_BOOST = 0.050;     // tope del extra acumulado por underruns (50 ms)
-  const LONG_GAP = 0.12;       // pausa que reinicia el buffer (hilo o red cortados)
-  const RATE_DEADBAND = 0.003; // banda muerta (±3 ms) antes de ajustar velocidad
-  const RATE_TAU = 0.35;       // constante de tiempo del ajuste de velocidad (s)
-  const MAX_SPEEDUP = 0.03;    // acelerar como máximo +3 % (deriva de reloj/ráfagas)
-  const MAX_SLOWDOWN = 0.025;  // frenar como máximo −2,5 % (deriva de reloj lenta)
-  const BOOST_HOLD = 1.2;      // segundos estables antes de reducir el boost
-  const BOOST_DECAY = 0.008;   // reducción del boost por segundo estable (s)
+  const MAX_TARGET = 0.120;    // techo del colchón base por jitter (120 ms)
+  const JITTER_GAIN = 2.0;     // margen extra por segundo de jitter suave
+  const JITTER_ALPHA = 0.08;   // suavizado EWMA del retardo de llegada
+  const JITTER_CLAMP = 0.030;  // un retardo mayor se trata como pico
+  const PEAK_GAIN = 0.35;      // fracción del pico de jitter que se reserva
+  const PEAK_MAX = 0.040;      // tope de la reserva por pico (40 ms)
+  const PEAK_TAU = 0.8;        // decaimiento del pico (s)
+  const LONG_GAP = 0.5;        // pausa que reinicia el colchón (red cortada)
   // Colchón extra mientras suena música de YouTube (el video compite por el
   // Wi-Fi/CPU): pequeño, solo para absorber la contienda sin notar retardo.
   const SMOOTH_BONUS = 0.008;
@@ -57,6 +52,32 @@
     for (let i = 0; i < CURVE_SAMPLES; i++) {
       const x = (i * 2) / (CURVE_SAMPLES - 1) - 1;
       curve[i] = Math.tanh(d * x) / norm;
+    }
+    return curve;
+  }
+
+  /**
+   * Limitador suave de picos sin latencia (WaveShaper). Por debajo del codo
+   * (0,85) la respuesta es exactamente lineal: la voz Original no se toca.
+   * Solo redondea picos que llegarían a saturar (p. ej. con ganancia 200 %).
+   */
+  function softLimitCurve() {
+    const n = 8193;
+    const curve = new Float32Array(n);
+    const knee = 0.85;
+    const span = 1 - knee;
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      const a = Math.abs(x);
+      let y;
+      if (a <= knee) {
+        y = a;
+      } else {
+        // Continúa con pendiente 1 en el codo y se aplana hasta ~0,925 en 1.
+        const d = a - knee;
+        y = a - (d * d) / (2 * span);
+      }
+      curve[i] = x < 0 ? -y : y;
     }
     return curve;
   }
@@ -157,13 +178,13 @@
       this.inputGain = this._gain(1);
 
       // --- Suma y máster ---
+      // Sin DynamicsCompressor: añadía ~6 ms fijos y bombeo/coloración incluso
+      // en Original. En su lugar va un limitador suave de picos sin latencia
+      // que solo actúa por encima de 0,85 y deja pasar la voz intacta.
       this.sum = this._gain(1);
-      this.compressor = ctx.createDynamicsCompressor();
-      this.compressor.threshold.value = -10;
-      this.compressor.knee.value = 16;
-      this.compressor.ratio.value = 5;
-      this.compressor.attack.value = 0.004;
-      this.compressor.release.value = 0.18;
+      this.limiter = ctx.createWaveShaper();
+      this.limiter.curve = softLimitCurve();
+      this.limiter.oversample = 'none';
 
       this.outGain = this._gain(0.8);
       this.muteGain = this._gain(1);
@@ -175,7 +196,7 @@
 
       this.mixBus.connect(this.inputGain).connect(this.sum);
       this.sum
-        .connect(this.compressor)
+        .connect(this.limiter)
         .connect(this.outGain)
         .connect(this.muteGain)
         .connect(this.analyser)
@@ -185,7 +206,8 @@
     // -----------------------------------------------------------------------
     // Cadena de efectos de UN micrófono (se crea al llegar su primer audio)
     // -----------------------------------------------------------------------
-    _buildChannel(id) {
+    _buildChannel(id, inputRate) {
+      const pcmRate = inputRate || DEFAULT_PCM_RATE;
       const ctx = this.ctx;
       const ch = {
         id,
@@ -199,6 +221,7 @@
         lastCurve: { meg: -1, tel: -1, dist: -1 },
         irSize: -1, irTimer: null, pendingIr: undefined,
         fx: null,
+        player: null, playerRate: pcmRate,
       };
       const T = (n) => { ch.all.push(n); return n; };
 
@@ -326,14 +349,26 @@
       ch.in.connect(ch.distShaper);
       ch.distShaper.connect(ch.distTone).connect(ch.distWet).connect(ch.out);
 
+      // --- Reproductor en vivo (ring buffer + remuestreo continuo) ---
+      // Recibe el PCM del celular y lo entrega a la cadena de efectos con
+      // latencia mínima y sin cortes ni saltos de tono.
+      ch.player = T(new AudioWorkletNode(ctx, 'voz-player', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        processorOptions: { inputRate: pcmRate, targetMs: MIN_LEAD * 1000 },
+      }));
+      ch.player.connect(ch.in);
+      ch.player.port.onmessage = (ev) => this._onPlayerStats(id, ev.data);
+
       ch.out.connect(this.mixBus);
       return ch;
     }
 
-    _channel(id) {
+    _channel(id, inputRate) {
       let ch = this.channels.get(id);
       if (ch) return ch;
-      ch = this._buildChannel(id);
+      ch = this._buildChannel(id, inputRate);
       this.channels.set(id, ch);
       this._updateMixGain();
       const baseFx = (this.perMicFx && this.chFx.get(id)) || this.state || {};
@@ -341,10 +376,29 @@
       return ch;
     }
 
+    /** Diagnóstico que el reproductor envía periódicamente al hilo principal. */
+    _onPlayerStats(id, m) {
+      if (!m || m.type !== 'stats') return;
+      const b = this.buffers.get(id);
+      if (!b) return;
+      b.underruns = Number(m.underruns) || 0;
+      b.dropped = Number(m.dropped) || 0;
+      b.boost = Math.max(0, (Number(m.extraMs) || 0) / 1000);
+      b.fillMs = Number(m.fillMs) || 0;
+      b.targetMs = Number(m.targetMs) || 0;
+      b.lastLead = b.fillMs / 1000;
+      b.lastRate = Number(m.rate) || 1;
+      b.playing = Boolean(m.playing);
+    }
+
     _teardownChannel(id) {
       const ch = this.channels.get(id);
       if (!ch) return;
       this.channels.delete(id);
+      if (ch.player) {
+        try { ch.player.port.onmessage = null; } catch (_) { /* ignorar */ }
+        try { ch.player.disconnect(); } catch (_) { /* ignorar */ }
+      }
       for (const o of ch.oscs) {
         try { o.stop(); } catch (_) { /* ignorar */ }
         try { o.disconnect(); } catch (_) { /* ignorar */ }
@@ -687,18 +741,22 @@
     // -----------------------------------------------------------------------
     _newBufState() {
       return {
-        nextTime: 0,
         packetCount: 0,
         lastArrival: 0,
         lastDur: 0,
         arrivalJitter: 0,   // jitter EWMA de llegada (s)
-        boost: 0,           // colchón extra acumulado por underruns (s)
-        underruns: 0,       // contador de paquetes recolocados
-        dropped: 0,         // contador de bloques descartados por ráfaga
+        peakJitter: 0,      // pico de retardo reciente (s)
+        boost: 0,           // colchón extra que aplica el worklet (s)
+        underruns: 0,       // contador de underruns del reproductor
+        dropped: 0,         // contador de recortes de emergencia del reproductor
         lastUnderrunAt: performance.now() / 1000,
-        lastLead: 0,        // diagnóstico: colchón real del último paquete
-        lastRate: 1,        // diagnóstico: velocidad aplicada al último paquete
-        nodes: new Set(),   // BufferSourceNodes programados de este micrófono
+        lastLead: 0,        // diagnóstico: llenado real del ring (s)
+        lastRate: 1,        // diagnóstico: velocidad efectiva (1 = paso directo)
+        fillMs: 0,
+        targetMs: MIN_LEAD * 1000,
+        baseTarget: MIN_LEAD,
+        lastTargetSent: -1,
+        playing: false,
       };
     }
 
@@ -720,7 +778,7 @@
     }
 
     // Compatibilidad con diagnósticos/pruebas: exponen el micrófono principal.
-    get nextTime() { return this._primary().nextTime; }
+    get nextTime() { return 0; }
     get packetCount() { return this._primary().packetCount; }
     get lastArrival() { return this._primary().lastArrival; }
     get lastDur() { return this._primary().lastDur; }
@@ -737,7 +795,6 @@
 
     /** Diagnóstico por micrófono (para pruebas y depuración). */
     micStats() {
-      const now = this.ctx ? this.ctx.currentTime : 0;
       const out = [];
       for (const [id, b] of this.buffers) {
         out.push({
@@ -745,16 +802,24 @@
           packets: b.packetCount,
           underruns: b.underruns,
           dropped: b.dropped,
-          leadMs: +((b.nextTime - now) * 1000).toFixed(1),
+          leadMs: +(b.fillMs || b.lastLead * 1000).toFixed(1),
+          targetMs: +b.targetMs.toFixed(1),
           rate: +b.lastRate.toFixed(4),
         });
       }
       return out;
     }
 
-    /** Colchón objetivo (s) según el jitter medido y los underruns. */
+    /** Colchón base (s): nivel mínimo + música + jitter de llegada. */
+    _baseTargetOf(b) {
+      const jitter = Math.max(0, b.arrivalJitter) * JITTER_GAIN;
+      const peak = Math.min(PEAK_MAX, Math.max(0, b.peakJitter) * PEAK_GAIN);
+      return Math.min(MAX_TARGET, MIN_LEAD + this.smoothBonus + jitter + peak);
+    }
+
+    /** Colchón objetivo total (s) incluyendo el extra adaptativo del worklet. */
     _leadTargetOf(b) {
-      return Math.min(MAX_TARGET, MIN_LEAD + this.smoothBonus + b.arrivalJitter * JITTER_GAIN + b.boost);
+      return Math.min(0.35, this._baseTargetOf(b) + Math.max(0, b.boost || 0));
     }
 
     /**
@@ -764,8 +829,6 @@
      */
     setSmoothMode(on) {
       this.smoothBonus = on ? SMOOTH_BONUS : 0;
-      // No hace falta forzar nada: el control de velocidad drena o rellena
-      // la diferencia suavemente con los siguientes paquetes.
     }
 
     _leadTarget() {
@@ -790,26 +853,24 @@
     }
 
     flushSources() {
-      for (const src of this.sources) {
-        try { src.onended = null; } catch (_) { /* ignorar */ }
-        try { src.stop(); } catch (_) { /* ignorar */ }
-        try { src.disconnect(); } catch (_) { /* ignorar */ }
-      }
-      this.sources.clear();
-      for (const b of this.buffers.values()) b.nodes.clear();
+      for (const id of Array.from(this.buffers.keys())) this.flushSource(id);
     }
 
     /** Detiene el audio de un solo micrófono (los demás siguen). */
     flushSource(id) {
-      const b = this.buffers.get(id);
-      if (!b) return;
-      for (const src of b.nodes) {
-        try { src.onended = null; } catch (_) { /* ignorar */ }
-        try { src.stop(); } catch (_) { /* ignorar */ }
-        try { src.disconnect(); } catch (_) { /* ignorar */ }
-        this.sources.delete(src);
+      const ch = this.channels.get(id);
+      if (ch && ch.player) {
+        try { ch.player.port.postMessage({ type: 'reset' }); } catch (_) { /* ignorar */ }
       }
-      b.nodes.clear();
+      const b = this.buffers.get(id);
+      if (b) {
+        b.playing = false;
+        b.boost = 0;
+        b.lastLead = 0;
+        b.fillMs = 0;
+        b.lastRate = 1;
+        b.lastTargetSent = -1;
+      }
     }
 
     /**
@@ -821,14 +882,17 @@
       const b = this.buffers.get(id);
       if (!b) return;
       this.flushSource(id);
-      b.nextTime = 0;
       b.lastArrival = 0;
       b.lastDur = 0;
       b.arrivalJitter = 0;
+      b.peakJitter = 0;
       b.boost = 0;
       b.lastUnderrunAt = performance.now() / 1000;
       b.lastLead = 0;
+      b.fillMs = 0;
       b.lastRate = 1;
+      b.baseTarget = this._baseTargetOf(b);
+      b.lastTargetSent = -1;
     }
 
     /** Olvida por completo a un micrófono (se salió de la mezcla). */
@@ -846,14 +910,21 @@
     }
 
     /**
-     * Encola un bloque PCM. Acepta (arrayBuffer) o (id, arrayBuffer): en el
-     * modo "varios micros" cada celular tiene su propio colchón adaptativo y
-     * su propia cadena de efectos, y todas las voces se mezclan en mixBus.
+     * Encola un bloque PCM. Acepta (arrayBuffer), (id, arrayBuffer) o
+     * (id, arrayBuffer, frecuenciaPcm). En el modo "varios micros" cada
+     * celular tiene su propio reproductor/colchón y su propia cadena de
+     * efectos, y todas las voces se mezclan en mixBus.
      */
-    enqueuePcm(a, b) {
+    enqueuePcm(a, b, pcmRate) {
       if (!this.streamRunning) return;
-      const id = b === undefined ? 0 : a;
-      const arrayBuffer = b === undefined ? a : b;
+      let id, arrayBuffer;
+      if (b === undefined) {
+        id = 0;
+        arrayBuffer = a;
+      } else {
+        id = a;
+        arrayBuffer = b;
+      }
       const ctx = this.ctx;
       if (ctx.state !== 'running') return;
 
@@ -866,131 +937,75 @@
       const n = samples.length;
       if (!n) return;
 
+      const nr = Number(pcmRate);
+      const rate = Number.isFinite(nr) && nr >= 8000 && nr <= 96000
+        ? Math.round(nr)
+        : DEFAULT_PCM_RATE;
+
       const buf = this._buf(id);
-      const channel = this._channel(id);
-      let fadeN = 0; // micro-fundido de entrada (2 ms) al recolocar, para no dar clic
+      const ch = this._channel(id, rate);
 
-      // --- Colchón adaptativo de baja latencia (por micrófono) ---
-      const now = ctx.currentTime;
+      if (ch.playerRate !== rate) {
+        ch.playerRate = rate;
+        try { ch.player.port.postMessage({ type: 'rate', value: rate }); } catch (_) { /* ignorar */ }
+        buf.lastArrival = 0;
+        buf.lastDur = 0;
+        buf.arrivalJitter = 0;
+        buf.peakJitter = 0;
+        buf.boost = 0;
+        buf.lastTargetSent = -1;
+      }
+
       const arrival = performance.now() / 1000;
-      const dur = n / SAMPLE_RATE;
-
-      // Medimos solo el retardo (llegar tarde); adelantarse es una ráfaga y
-      // se gestiona descartando bloques, no subiendo el colchón.
+      const dur = n / rate;
       if (buf.lastArrival > 0) {
         const gap = arrival - buf.lastArrival;
         if (gap >= LONG_GAP) {
-          // Pausa (red cortada, pestaña oculta): descartar lo programado de
-          // este micrófono y empezar de cero cuanto antes, sin arrastrar
-          // audio atrasado. Los demás micrófonos siguen intactos.
+          // Pausa larga (red cortada, pestaña oculta): vaciar el reproductor
+          // y empezar de cero sin arrastrar audio viejo. Los demás
+          // micrófonos siguen intactos.
           this.flushSource(id);
-          buf.nextTime = 0;
-          buf.packetCount = 0;
           buf.arrivalJitter = 0;
+          buf.peakJitter = 0;
           buf.boost = 0;
           buf.lastUnderrunAt = arrival;
-        } else {
-          if (gap >= 0 && Math.abs(buf.lastDur - dur) < 1e-6) {
-            const lateDev = Math.max(0, Math.min(JITTER_CLAMP, gap - dur));
-            buf.arrivalJitter += (lateDev - buf.arrivalJitter) * JITTER_ALPHA;
-          }
-          // Tras un periodo estable, el colchón extra por underruns se reduce
-          // poco a poco para volver a la latencia mínima.
-          if (buf.boost > 0 && arrival - buf.lastUnderrunAt > BOOST_HOLD) {
-            buf.boost = Math.max(0, buf.boost - BOOST_DECAY * Math.min(gap, 0.1));
-          }
+        } else if (gap >= 0 && Math.abs(buf.lastDur - dur) <= Math.max(0.004, dur)) {
+          // Retardo sobre el ritmo nominal del bloque (solo cuenta llegar
+          // tarde; adelantarse es una ráfaga que el servo drena).
+          const lateDev = Math.max(0, Math.min(JITTER_CLAMP, gap - dur));
+          buf.arrivalJitter += (lateDev - buf.arrivalJitter) * JITTER_ALPHA;
+          buf.peakJitter = Math.max(lateDev, buf.peakJitter * Math.exp(-gap / PEAK_TAU));
         }
       }
       buf.lastArrival = arrival;
       buf.lastDur = dur;
       buf.packetCount++;
 
-      let target = this._leadTargetOf(buf);
-      let rate = 1;
-
-      if (buf.nextTime === 0) {
-        // Primer paquete: arranca directamente con el colchón mínimo.
-        buf.nextTime = now + target;
-        fadeN = Math.min(n, 48);
-      } else if (buf.nextTime > now + MAX_LEAD) {
-        // Demasiado audio encolado (caso extremo): descartar lo programado
-        // y reiniciar el buffer para no acumular latencia.
-        this.flushSource(id);
-        buf.nextTime = now + target;
-        fadeN = Math.min(n, 48);
-      } else if (buf.nextTime < now + LOW_WATER) {
-        // El paquete llegó tarde o el buffer se vació: ampliar un poco el
-        // colchón para los próximos paquetes y recolocar este sin solaparlo.
-        buf.boost = Math.min(MAX_BOOST, buf.boost + BOOST_STEP);
-        buf.underruns++;
-        buf.lastUnderrunAt = arrival;
-        target = this._leadTargetOf(buf);
-        buf.nextTime = now + target;
-        fadeN = Math.min(n, 48);
-      } else if (buf.nextTime - now > target + DROP_SLACK + (buf.boost > 0 ? STRESS_SLACK : 0)) {
-        // Ráfaga/backlog: ya hay suficiente audio encolado. Con red estable
-        // se descarta apenas pasar el margen; bajo estrés (boost activo) se
-        // admite un colchón mayor para absorber la ráfaga sin saltos y se
-        // drena luego con aceleración suave.
-        buf.dropped++;
-        return;
-      } else {
-        // Control fino del colchón (compensa deriva de relojes y ráfagas
-        // pequeñas): si sobra colchón aceleramos como máximo un 3 %; si
-        // falta, frenamos como máximo un 2,5 %. Dentro de la banda muerta
-        // no se toca el tono.
-        const ahead = buf.nextTime - now;
-        const upper = target + RATE_DEADBAND;
-        const lower = Math.max(LOW_WATER + 0.002, target - RATE_DEADBAND);
-        if (ahead > upper) {
-          // Si el colchón quedó muy grande (estrés pasado), se drena un poco
-          // más rápido (hasta +5 %) para volver a la latencia mínima.
-          const maxSpeed = ahead > 0.08 ? 0.05 : MAX_SPEEDUP;
-          rate = 1 + Math.min(maxSpeed, (ahead - upper) / RATE_TAU);
-        } else if (ahead < lower) {
-          rate = 1 - Math.min(MAX_SLOWDOWN, (lower - ahead) / RATE_TAU);
-        }
+      buf.baseTarget = this._baseTargetOf(buf);
+      if (buf.lastTargetSent < 0 || Math.abs(buf.baseTarget - buf.lastTargetSent) > 0.0004) {
+        buf.lastTargetSent = buf.baseTarget;
+        try { ch.player.port.postMessage({ type: 'target', seconds: buf.baseTarget }); } catch (_) { /* ignorar */ }
       }
 
-      const buffer = ctx.createBuffer(1, n, SAMPLE_RATE);
-      const data = buffer.getChannelData(0);
-      if (fadeN > 0) {
-        // Rampa de 2 ms en puntos discontinuos (arranque/recolocación tras
-        // un corte): enmascara el clic sin afectar la latencia.
-        for (let k = 0; k < fadeN; k++) data[k] = (samples[k] / 32768) * (k / fadeN);
-        for (let k = fadeN; k < n; k++) data[k] = samples[k] / 32768;
-      } else {
-        for (let k = 0; k < n; k++) data[k] = samples[k] / 32768;
-      }
-
-      const src = ctx.createBufferSource();
-      src.buffer = buffer;
-      if (rate !== 1) {
-        try { src.playbackRate.value = rate; } catch (_) { /* ignorar */ }
-      }
-      src.connect(channel.in);
-
-      const when = buf.nextTime;
-      buf.nextTime += dur / rate;
-      buf.lastLead = when - now;
-      buf.lastRate = rate;
-      this.sources.add(src);
-      buf.nodes.add(src);
-      src.onended = () => {
-        this.sources.delete(src);
-        buf.nodes.delete(src);
-        try { src.disconnect(); } catch (_) { /* ignorar */ }
-      };
+      let payload;
       try {
-        src.start(when);
+        if (samples.byteOffset === 0 && samples.byteLength === samples.buffer.byteLength) {
+          payload = samples.buffer;
+        } else {
+          payload = samples.slice().buffer;
+        }
       } catch (_) {
-        this.sources.delete(src);
-        buf.nodes.delete(src);
+        return;
+      }
+      try {
+        ch.player.port.postMessage({ type: 'pcm', pcm: payload }, [payload]);
+      } catch (_) {
+        try { ch.player.port.postMessage({ type: 'pcm', pcm: samples.slice() }); } catch (__) { /* nodo cerrado */ }
       }
     }
 
     get activeSources() {
-      return this.sources.size;
+      return this.buffers.size;
     }
   }
 
@@ -1017,6 +1032,7 @@
 
     try {
       await ctx.audioWorklet.addModule('/worklets/voz-fx.js?v=3');
+      await ctx.audioWorklet.addModule('/worklets/player.js?v=1');
     } catch (err) {
       try { ctx.close(); } catch (_) { /* ignorar */ }
       throw new Error('No se pudieron cargar los efectos de voz. Recarga la página e inténtalo de nuevo.');
@@ -1034,5 +1050,5 @@
     return engine;
   }
 
-  window.VozHostAudio = { create, SAMPLE_RATE, MIN_LEAD };
+  window.VozHostAudio = { create, SAMPLE_RATE, MIN_LEAD, DEFAULT_PCM_RATE };
 })();

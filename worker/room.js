@@ -19,6 +19,12 @@ function sanitizeCtlText(value) {
     .slice(0, 120);
 }
 
+/** Frecuencia PCM anunciada por el celular (por defecto 24 kHz, remotos antiguos). */
+function pcmRateOf(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 8000 && n <= 96000 ? Math.round(n) : 24000;
+}
+
 export class Room {
   constructor(ctx, env) {
     this.ctx = ctx;
@@ -82,12 +88,18 @@ export class Room {
     return this.nameOf(this.activeRemoteId);
   }
 
+  pcmRateOfId(id) {
+    if (id === null || id === undefined) return 24000;
+    const c = this.clients.get(id);
+    return c && c.pcmRate ? c.pcmRate : 24000;
+  }
+
   micsList() {
     const out = [];
     for (const c of this.clients.values()) {
       if (c.role !== 'remote') continue;
       const on = this.state.multiMic ? this.multiIds.has(c.id) : c.id === this.activeRemoteId;
-      out.push({ id: c.id, name: c.name, on, muted: Boolean(c.micMuted), fx: { ...c.fx } });
+      out.push({ id: c.id, name: c.name, on, muted: Boolean(c.micMuted), pcmRate: c.pcmRate || 24000, fx: { ...c.fx } });
     }
     return out;
   }
@@ -136,6 +148,7 @@ export class Room {
         this.broadcastToRole('host', {
           type: 'stream', status: 'started', remoteId: this.activeRemoteId,
           name: this.activeName(), takeover: false,
+          pcmRate: this.pcmRateOfId(this.activeRemoteId),
         });
       } else {
         this.broadcastToRole('host', { type: 'stream', status: 'stopped', reason: 'mode', name: null });
@@ -182,6 +195,7 @@ export class Room {
       ws,
       micMuted: false,
       fx: fxDefaults(this.state),
+      pcmRate: role === 'remote' ? pcmRateOf(params.get('pcm')) : 24000,
     };
     this.clients.set(client.id, client);
 
@@ -195,7 +209,7 @@ export class Room {
       activeRemoteId: this.activeRemoteId,
       activeName: this.activeName(),
       mics: this.micsList(),
-      sampleRate: 24000,
+      sampleRate: 48000,
       // Modo nube (respaldo por WebSocket): el celular agrupa 2 bloques
       // (256 muestras ≈ 10,7 ms) por mensaje para reducir el retardo de
       // agrupación sin disparar el tráfico como con 1.
@@ -213,10 +227,10 @@ export class Room {
     if (role === 'host') {
       if (this.state.multiMic) {
         for (const id of this.multiIds) {
-          this.sendTo(client, { type: 'stream', status: 'started', remoteId: id, name: this.nameOf(id), multi: true });
+          this.sendTo(client, { type: 'stream', status: 'started', remoteId: id, name: this.nameOf(id), multi: true, pcmRate: this.pcmRateOfId(id) });
         }
       } else if (this.activeRemoteId !== null) {
-        this.sendTo(client, { type: 'stream', status: 'started', remoteId: this.activeRemoteId, name: this.activeName() });
+        this.sendTo(client, { type: 'stream', status: 'started', remoteId: this.activeRemoteId, name: this.activeName(), pcmRate: this.pcmRateOfId(this.activeRemoteId) });
       }
     }
 
@@ -289,13 +303,14 @@ export class Room {
     switch (msg.type) {
       case 'claim': {
         if (client.role !== 'remote') return;
+        if (msg.pcmRate !== undefined) client.pcmRate = pcmRateOf(msg.pcmRate);
         if (this.state.multiMic) {
           client.micMuted = false;
           const joined = !this.multiIds.has(client.id);
           this.multiIds.add(client.id);
           this.broadcastToRole('host', {
             type: 'stream', status: 'started', remoteId: client.id, name: client.name,
-            multi: true, joined,
+            multi: true, joined, pcmRate: client.pcmRate,
           });
           this.broadcastPresence();
           break;
@@ -311,7 +326,7 @@ export class Room {
         }
         this.broadcastToRole('host', {
           type: 'stream', status: 'started', remoteId: client.id, name: client.name,
-          takeover: Boolean(prevActive && !wasActive),
+          takeover: Boolean(prevActive && !wasActive), pcmRate: client.pcmRate,
         });
         this.broadcastPresence();
         break;
@@ -407,7 +422,8 @@ export class Room {
         // Aviso de cambio de transporte (directo <-> relé) para que la
         // pantalla reinicie el colchón del micrófono sin mezclar caminos.
         if (client.role !== 'remote' || typeof msg.on !== 'boolean') return;
-        this.broadcastToRole('host', { type: 'rtc-mode', from: client.id, on: msg.on });
+        if (msg.on && msg.pcmRate !== undefined) client.pcmRate = pcmRateOf(msg.pcmRate);
+        this.broadcastToRole('host', { type: 'rtc-mode', from: client.id, on: msg.on, pcmRate: client.pcmRate });
         break;
       }
       case 'ping': {

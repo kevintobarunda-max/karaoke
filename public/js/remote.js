@@ -1,16 +1,18 @@
 /* ==========================================================================
    VozTV · Control remoto del celular
-   - Captura el micrófono y envía PCM Int16 mono a 24 kHz por WebSocket.
+   - Captura el micrófono y envía PCM Int16 mono a 48 kHz por WebSocket/WebRTC.
    - Controla efectos/ajustes de la pantalla grande en tiempo real.
    ========================================================================== */
 (function () {
   'use strict';
 
   const FX = window.VozFx;
-  const TARGET_RATE = 24000;
-  // Bloques de 128 muestras = 5,33 ms (un cuantum de render a 24 kHz): la
-  // latencia de captura mínima posible. Son ~188 paquetes/s de 256 bytes.
-  const CHUNK = 128;
+  const PCM_RATE = 48000;
+  // Bloques de 256 muestras a 48 kHz = 5,33 ms: la misma latencia de
+  // captura que antes pero con el doble de fidelidad (banda hasta 24 kHz).
+  // Son ~188 paquetes/s de 512 bytes.
+  const CHUNK = 256;
+  const TARGET_RATE = PCM_RATE; // alias heredado
   const WAVE_COLS = 44;
   // Columnas que avanzamos por cada 1024 muestras recibidas: mantiene la misma
   // velocidad de scroll aunque cambie el tamaño de bloque (CHUNK).
@@ -21,8 +23,13 @@
   // ~1,7 s (64 KB + 192 bloques), lo que se oía como un desfase enorme cuando
   // la red iba justa; para monitoreo en vivo es mejor saltar un bloque que
   // arrastrar audio atrasado.
-  const SENDQ_MAX = 8;
-  const WS_BACKPRESSURE = 3072;
+  const SENDQ_MAX = 4;
+  // 12 KB ≈ 125 ms de audio a 48 kHz: deja colchón al TCP para absorber
+  // ráfagas sin descartar bloques (antes se tiraban bloques con solo 32 ms).
+  const WS_BACKPRESSURE = 12288;
+  // DataChannel fiable y ordenado: SCTP reintenta los bloques perdidos en
+  // pocos ms (LAN) y nunca llegan desordenados, así no hay huecos metálicos.
+  const DC_BACKPRESSURE = 32768;
   // En la nube (Cloudflare) el servidor pide agrupar varios bloques en un solo
   // mensaje WebSocket (menos mensajes = menos cuota del Durable Object y menos
   // sobrecarga). En local llega batchBlocks=1 y se envía cada bloque al instante.
@@ -231,7 +238,7 @@
     let sock;
     try {
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      sock = new WebSocket(`${proto}//${location.host}/ws?role=remote&name=${encodeURIComponent(deviceName())}`);
+      sock = new WebSocket(`${proto}//${location.host}/ws?role=remote&name=${encodeURIComponent(deviceName())}&pcm=${PCM_RATE}`);
     } catch (_) {
       scheduleReconnect();
       return;
@@ -426,7 +433,7 @@
     claimPendingUntil = Date.now() + 2000;
     clearTimeout(claimTimer);
     claimTimer = setTimeout(onClaimTimeout, 2150);
-    const ok = sendJson({ type: 'claim' });
+    const ok = sendJson({ type: 'claim', pcmRate: PCM_RATE });
     if (ok) updateUi();
     return ok;
   }
@@ -527,7 +534,7 @@
     const Ctor = window.AudioContext || window.webkitAudioContext;
     if (!Ctor) throw new Error('AudioContext no disponible');
     try {
-      return new Ctor({ sampleRate: TARGET_RATE, latencyHint: 'interactive' });
+      return new Ctor({ sampleRate: PCM_RATE, latencyHint: 'interactive' });
     } catch (_) {
       return new Ctor();
     }
@@ -584,6 +591,7 @@
           noiseSuppression: false,
           autoGainControl: false,
           channelCount: 1,
+          sampleRate: { ideal: PCM_RATE },
         },
         video: false,
       });
@@ -628,7 +636,7 @@
     let usingWorklet = false;
     if (ctx.audioWorklet && window.AudioWorkletNode) {
       try {
-        await ctx.audioWorklet.addModule('/worklets/capture.js?v=1');
+        await ctx.audioWorklet.addModule('/worklets/capture.js?v=2');
         node = new AudioWorkletNode(ctx, 'voz-capture', {
           numberOfInputs: 1,
           numberOfOutputs: 1,
@@ -636,7 +644,7 @@
           channelCount: 1,
           channelCountMode: 'explicit',
           channelInterpretation: 'speakers',
-          processorOptions: { targetRate: TARGET_RATE, chunk: CHUNK },
+          processorOptions: { targetRate: PCM_RATE, chunk: CHUNK },
         });
         node.port.onmessage = (ev) => {
           const d = ev.data;
@@ -680,7 +688,7 @@
   /** Respaldo para navegadores sin AudioWorklet: remuestrea y arma bloques PCM. */
   function createScriptCapture(ctx, onPcm) {
     const proc = ctx.createScriptProcessor(512, 1, 1);
-    const step = ctx.sampleRate / TARGET_RATE;
+    const step = ctx.sampleRate / PCM_RATE;
     let time = 0;
     let nextOut = 0;
     let prev = 0;
@@ -902,7 +910,9 @@
     let dc = null;
     try {
       pc = new Ctor({ iceServers: [] });
-      dc = pc.createDataChannel('voz', { ordered: false, maxRetransmits: 0 });
+      // Fiable y ordenado: sin pérdidas ni reordenación de bloques (la causa
+      // principal del sonido entrecortado/metálico en el canal directo).
+      dc = pc.createDataChannel('voz', { ordered: true });
       dc.binaryType = 'arraybuffer';
     } catch (_) {
       try { if (pc) pc.close(); } catch (__) { /* ignorar */ }
@@ -986,9 +996,10 @@
       const dc = rtc.dc;
       if (dc && dc.readyState === 'open') {
         try {
-          // Si el canal se congestiona, es mejor saltar un bloque que acumular
-          // retardo; 4 KB ≈ 85 ms de audio a 48 KB/s.
-          if (dc.bufferedAmount <= 4096) {
+          // Solo si el canal se atasca de verdad (≈340 ms de audio) se omite
+          // el bloque actual para no acumular retardo; con SCTP fiable en LAN
+          // no debería ocurrir.
+          if (dc.bufferedAmount <= DC_BACKPRESSURE) {
             dc.send(buffer);
             rtc.sent += 1;
           }
@@ -1706,6 +1717,7 @@
       get rtcActive() { return rtc.active; },
       get rtcAllowed() { return rtc.allowed; },
       get rtcSent() { return rtc.sent; },
+      get pcmRate() { return PCM_RATE; },
     };
   }
 

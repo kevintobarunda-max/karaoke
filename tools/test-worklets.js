@@ -198,5 +198,142 @@ function check(label, cond, detail = '') {
   check('autotune: retune rápido (trap 8 ms) corrige a ~440 Hz', Math.abs(f5 - 440) < 8, `${f5.toFixed(2)} Hz`);
 }
 
+// ---- 4. Captura a 48 kHz: paso directo y remuestreo de alta calidad --------
+{
+  // 48 kHz -> 48 kHz: sin remuestreo, muestra a muestra.
+  const { registered, messages } = loadWorklet('capture.js', 48000);
+  const cap = new registered['voz-capture']({ processorOptions: { targetRate: 48000, chunk: 256 } });
+  const input = makeSine(1000, 48000, 0.25, 0.5);
+  runWorklet(cap, input, 128);
+  const pcm = [];
+  for (const m of messages) if (m.type === 'pcm') pcm.push(...new Int16Array(m.buffer));
+  const outBlocks = messages.filter((m) => m.type === 'pcm');
+  let exact = outBlocks.length > 0;
+  const flat = Float32Array.from(pcm, (v) => v / 32768);
+  // Comparar contra la cuantización directa de la entrada (primeras 12000 muestras).
+  for (let i = 0; i < pcm.length; i++) {
+    const x = input[i];
+    const q = x < 0 ? Math.trunc(x * 0x8000) : Math.trunc(x * 0x7fff);
+    if (pcm[i] !== q) { exact = false; break; }
+  }
+  check('capture 48k: paso directo sin remuestreo', exact && pcm.length >= 11000, `${pcm.length} muestras`);
+  const f48 = estimateFreq(flat, 48000, 0.03, 0.2);
+  check('capture 48k: frecuencia preservada (1 kHz)', Math.abs(f48 - 1000) < 1.5, `${f48.toFixed(2)} Hz`);
+  check('capture 48k: bloques de 256 muestras (5,33 ms)', outBlocks.every((m) => m.frames === 256 && new Int16Array(m.buffer).length === 256), `${outBlocks.length} bloques`);
+
+  // 44,1 kHz -> 48 kHz: remuestreo sinc con ventana Blackman.
+  const r = loadWorklet('capture.js', 44100);
+  const cap44 = new r.registered['voz-capture']({ processorOptions: { targetRate: 48000, chunk: 256 } });
+  runWorklet(cap44, makeSine(1000, 44100, 1.0, 0.5), 128);
+  const pcm44 = [];
+  for (const m of r.messages) if (m.type === 'pcm') pcm44.push(...new Int16Array(m.buffer));
+  const sig44 = Float32Array.from(pcm44, (v) => v / 32768);
+  const f44 = estimateFreq(sig44, 48000, 0.1, 0.85);
+  const rms44 = rms(sig44, 48000, 0.1, 0.85);
+  check('capture 44,1→48k: cantidad de muestras ~48 kHz', Math.abs(sig44.length - 48000) < 600, `${sig44.length} muestras`);
+  check('capture 44,1→48k: frecuencia preservada (1 kHz)', Math.abs(f44 - 1000) < 1.5, `${f44.toFixed(2)} Hz`);
+  check('capture 44,1→48k: amplitud preservada', Math.abs(rms44 - 0.3535) < 0.02, `rms=${rms44.toFixed(4)}`);
+}
+
+// ---- 5. Reproductor en vivo: paso directo y continuidad bajo jitter --------
+{
+  const { registered } = loadWorklet('player.js', 48000);
+  const Player = registered['voz-player'];
+
+  // 5a) Paso directo bit a bit (misma frecuencia, sin jitter).
+  {
+    const proc = new Player({ processorOptions: { inputRate: 48000, targetMs: 10 } });
+    const sine = makeSine(440, 48000, 0.5, 0.5);
+    const blocks = [];
+    for (let off = 0; off + 256 <= sine.length; off += 256) {
+      const i16 = new Int16Array(256);
+      for (let i = 0; i < 256; i++) {
+        const x = sine[off + i];
+        i16[i] = x < 0 ? x * 0x8000 : x * 0x7fff;
+      }
+      blocks.push(i16);
+    }
+    const quanta = blocks.length * 2 + 8;
+    const out = new Float32Array(quanta * 128);
+    let bi = 0;
+    for (let q = 0; q < quanta; q++) {
+      if (q % 2 === 0 && bi < blocks.length) {
+        proc.port.onmessage({ data: { type: 'pcm', pcm: blocks[bi] } });
+        bi++;
+      }
+      const ob = new Float32Array(128);
+      proc.process([], [[ob]]);
+      out.set(ob, q * 128);
+    }
+    // Los dos primeros cuantos son silencio de espera (el segundo bloque llega
+    // en el cuantum 2); a partir de out[256] sale la entrada con un fundido de
+    // 2 ms (96 muestras) y luego bit a bit igual.
+    let maxErr = 0;
+    const total = blocks.length * 256;
+    for (let k = 100; k < total - 2048; k++) {
+      const expected = blocks[Math.floor(k / 256)][k % 256] / 32768;
+      const got = out[256 + k];
+      const e = Math.abs(got - expected);
+      if (e > maxErr) maxErr = e;
+    }
+    const f = estimateFreq(out, 48000, 0.08, 0.45);
+    const level = rms(out, 48000, 0.08, 0.45);
+    check('player: paso directo bit a bit (Original transparente)', maxErr < 1e-6, `error máx=${maxErr.toExponential(2)}`);
+    check('player: frecuencia intacta (440 Hz)', Math.abs(f - 440) < 0.5, `${f.toFixed(2)} Hz`);
+    check('player: nivel intacto', Math.abs(level - 0.3535) < 0.015, `rms=${level.toFixed(4)}`);
+  }
+
+  // 5b) Llegada con jitter (±2 ms y ráfagas de +6 ms): sin cortes ni clics.
+  {
+    const proc = new Player({ processorOptions: { inputRate: 48000, targetMs: 12 } });
+    proc.port.onmessage({ data: { type: 'target', seconds: 0.012 } });
+    const blocks = [];
+    const N = 375; // 2 s
+    const full = makeSine(220, 48000, 2.1, 0.4);
+    for (let b = 0; b < N; b++) {
+      const i16 = new Int16Array(256);
+      for (let i = 0; i < 256; i++) i16[i] = full[b * 256 + i] * 32767;
+      blocks.push(i16);
+    }
+    const dur = 256 / 48000;
+    const times = [];
+    let t = 0;
+    for (let b = 0; b < N; b++) {
+      // Jitter determinista: ±2 ms alternando, con un pico de +6 ms cada 90 bloques.
+      let j = (b % 2 ? 0.002 : -0.002);
+      if (b % 90 === 45) j = 0.006;
+      if (b === 45 || b === 135 || b === 225 || b === 315) j = 0.006;
+      let at = b * dur + j;
+      if (b > 0 && at <= times[b - 1]) at = times[b - 1] + 0.0002;
+      times.push(at);
+    }
+    const out = new Float32Array(420 * 128);
+    let bi = 0;
+    for (let q = 0; q < 420; q++) {
+      const now = q * 128 / 48000;
+      while (bi < N && times[bi] <= now + 1e-9) {
+        proc.port.onmessage({ data: { type: 'pcm', pcm: blocks[bi] } });
+        bi++;
+      }
+      const ob = new Float32Array(128);
+      proc.process([], [[ob]]);
+      out.set(ob, q * 128);
+    }
+    let first = -1;
+    for (let i = 0; i < out.length; i++) if (Math.abs(out[i]) > 0.002) { first = i; break; }
+    let maxJump = 0;
+    for (let i = first + 1; i < out.length; i++) {
+      const d = Math.abs(out[i] - out[i - 1]);
+      if (d > maxJump) maxJump = d;
+    }
+    const f = estimateFreq(out, 48000, 0.2, 1.7);
+    // Un corte o salto de bloque produciría un escalón > 0.15; la senoide de
+    // 220 Hz a amplitud 0,4 tiene pendiente máxima ~0,0115 por muestra.
+    const stats = [...proc.port.postMessage ? [] : []];
+    check('player: sin cortes ni clics con jitter (±2 ms, picos +6 ms)', maxJump < 0.03, `salto máx=${maxJump.toFixed(4)}`);
+    check('player: frecuencia estable con jitter (220 Hz)', Math.abs(f - 220) < 1.5, `${f.toFixed(2)} Hz`);
+  }
+}
+
 console.log(failed === 0 ? '\nTodas las pruebas pasaron.' : `\n${failed} prueba(s) fallaron.`);
 process.exit(failed === 0 ? 0 : 1);

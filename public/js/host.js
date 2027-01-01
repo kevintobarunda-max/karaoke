@@ -16,7 +16,7 @@
     return;
   }
 
-  const SAMPLE_RATE = 24000;
+  const SAMPLE_RATE = 48000;
   const KEY_TO_EFFECT = {
     '1': 'original', '2': 'autotune', '3': 'reverb', '4': 'echo', '5': 'robot',
     '6': 'chipmunk', '7': 'monster', '8': 'chorus', '9': 'megaphone', '0': 'telephone',
@@ -83,6 +83,7 @@
   let activeName = null;
   let remoteCount = 0;
   let mics = [];              // Estado de los micrófonos (llega en presence/welcome)
+  const remoteRates = new Map(); // remoteId -> frecuencia PCM negociada (Hz)
   let pcmIgnoreUntil = 0;     // Ignora audio un instante al cambiar de modo (framing)
   let state = { ...DEFAULT_STATE };
 
@@ -138,6 +139,24 @@
     }
     if (!FX.BY_ID[s.effect]) s.effect = 'original';
     return s;
+  }
+
+  function validPcmRate(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 8000 && n <= 96000 ? Math.round(n) : 0;
+  }
+
+  function noteRemoteRate(id, rate) {
+    if (id === null || id === undefined) return;
+    const r = validPcmRate(rate);
+    if (r) remoteRates.set(Number(id), r);
+  }
+
+  function rememberRatesFromMics(list) {
+    if (!Array.isArray(list)) return;
+    for (const m of list) {
+      if (m && m.id !== undefined) noteRemoteRate(m.id, m.pcmRate);
+    }
   }
 
   function wsOpen() {
@@ -227,6 +246,7 @@
         activeRemoteId = msg.activeRemoteId !== undefined ? msg.activeRemoteId : null;
         activeName = msg.activeName || null;
         mics = Array.isArray(msg.mics) ? msg.mics : [];
+        rememberRatesFromMics(mics);
         pruneRtcPeers();
         applyMicFxToEngine();
         renderedEffect = null;
@@ -252,6 +272,7 @@
         activeRemoteId = msg.activeRemoteId !== undefined ? msg.activeRemoteId : null;
         activeName = msg.activeName || null;
         mics = Array.isArray(msg.mics) ? msg.mics : [];
+        rememberRatesFromMics(mics);
         pruneRtcPeers();
         if (state.multiMic) {
           reconcileMulti();
@@ -282,6 +303,9 @@
 
       case 'stream': {
         if (msg.status === 'started') {
+          if (msg.remoteId !== undefined && msg.remoteId !== null) {
+            noteRemoteRate(msg.remoteId, msg.pcmRate);
+          }
           if (msg.multi) {
             // Modo "varios micros": el motor crea el buffer de cada celular con
             // su primer paquete; solo asegúrate de que la reproducción corre.
@@ -360,10 +384,10 @@
       // Trama con ID del remitente en los primeros 4 bytes (varios micros).
       const id = new DataView(buffer).getUint32(0, true);
       if (rtcDirectIds.has(id)) return; // ese micrófono ya va por DataChannel
-      engine.enqueuePcm(id, buffer.slice(4));
+      engine.enqueuePcm(id, buffer.slice(4), remoteRates.get(id) || 24000);
     } else {
       if (activeRemoteId !== null && rtcDirectIds.has(activeRemoteId)) return;
-      engine.enqueuePcm(buffer);
+      engine.enqueuePcm(buffer, undefined, remoteRates.get(activeRemoteId) || 24000);
     }
   }
 
@@ -515,14 +539,16 @@
       engine.resetSourceBuffer(bufId);
     }
     rtcPackets++;
-    if (state.multiMic) engine.enqueuePcm(remoteId, buffer);
-    else engine.enqueuePcm(buffer);
+    const pcmRate = remoteRates.get(remoteId) || 24000;
+    if (state.multiMic) engine.enqueuePcm(remoteId, buffer, pcmRate);
+    else engine.enqueuePcm(buffer, undefined, pcmRate);
   }
 
   /** El celular avisa que empieza/deja de enviar por DataChannel. */
   function handleRtcMode(msg) {
     const from = Number(msg.from);
     if (!Number.isInteger(from)) return;
+    noteRemoteRate(from, msg.pcmRate);
     const on = Boolean(msg.on);
     if (rtcDirectIds.has(from) === on) return; // sin cambio: no tocar el audio
     if (on) rtcDirectIds.add(from);
@@ -2221,6 +2247,7 @@
       },
       get rtcDirectIds() { return Array.from(rtcDirectIds); },
       get rtcPackets() { return rtcPackets; },
+      get remoteRates() { return Object.fromEntries(remoteRates); },
       get tvMode() { return TV_MODE; },
       get focusId() {
         const a = document.activeElement;
