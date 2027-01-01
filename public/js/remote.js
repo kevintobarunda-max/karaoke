@@ -343,6 +343,15 @@
           if (!wasHostOnline) rtc.attempt = 0;
           ensureRtc();
         }
+        // Si la pantalla vuelve a conectarse después que este celular,
+        // reclamamos el micrófono que el usuario ya tenía activo.
+        if (!wasHostOnline && hostOnline && micEnabled && wantStream && !claimPending()) {
+          if (state.multiMic) {
+            if (!micMuted && !myMicOn) sendClaim();
+          } else if (!state.muted && activeRemoteId !== myId) {
+            sendClaim();
+          }
+        }
         renderState();
 
         if (state.multiMic) {
